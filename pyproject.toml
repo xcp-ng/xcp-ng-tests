@@ -18,6 +18,7 @@ dependencies = [
     "requests",
     "ipdb",
     "rpm-version>=0.5.1",
+    "typing-extensions",
 ]
 
 [dependency-groups]
@@ -34,7 +35,6 @@ dev = [
     "pyright",
     "ruff",
     "types-passlib",
-    "typing-extensions",
     "zizmor",
 ]
 
@@ -43,6 +43,7 @@ typeCheckingMode = "standard"
 reportMissingParameterType = "error"
 reportUnknownParameterType = "error"
 reportUnnecessaryIsInstance = "error"
+exclude = ["data.py", ".venv"]
 
 [tool.ty.rules]
 unused-type-ignore-comment = "ignore"

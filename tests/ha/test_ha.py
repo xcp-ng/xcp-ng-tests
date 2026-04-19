@@ -1,8 +1,8 @@
 # Requirements:
 # - --hosts: host(A1) + hostA2 in a 2-node pool
-# - data.py: NFS_DEVICE_CONFIG (shared NFS for VM disks + HA heartbeat)
+# - config: storage.nfs (shared NFS for VM disks + HA heartbeat)
 # - --vm: small agile linux VM
-# - data.py: HOSTS[..].power_control (type=moonshot, chassis/slot/user/password) for power-off recovery
+# - config: hosts."<host>".power_control (type=moonshot, chassis/slot/user/password) for power-off recovery
 #
 # Each test reads the master/slave roles from the pool: a scenario leaves the survivor as master.
 from __future__ import annotations
