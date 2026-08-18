@@ -40,7 +40,7 @@ from lib.vlan import VLAN
 from lib.vm import VM
 from lib.xo import xo_server_add, xo_server_remove, xo_servers
 
-from typing import TYPE_CHECKING, Literal, overload
+from typing import TYPE_CHECKING, Literal, TypedDict, overload
 
 if TYPE_CHECKING:
     from lib.pool import Pool
@@ -55,16 +55,20 @@ CACHED_VM_UUID_KEY = "xcpng_tests.cached_vm_uuid"
 IGNORED_PARAMETER_PREFIX = 'Ignored parameter: '
 
 
-def host_data(hostname_or_ip: str) -> dict[str, str]:
+class HostData(TypedDict):
+    user: str
+    password: str
+    skip_xo_config: bool
+
+
+def host_data(hostname_or_ip: str) -> HostData:
     # read from config loader
-    if hostname_or_ip in config.hosts:
-        h = config.hosts[hostname_or_ip]
-        return {
-            'user': h.user or config.host.default_user,
-            'password': h.password or config.host.default_password,
-        }
-    else:
-        return {'user': config.host.default_user, 'password': config.host.default_password}
+    h = config.hosts.get(hostname_or_ip)
+    return {
+        'user': h.user if h and h.user else config.host.default_user,
+        'password': h.password if h and h.password else config.host.default_password,
+        'skip_xo_config': h.skip_xo_config if h and h.skip_xo_config is not None else False,
+    }
 
 class Host:
     xe_prefix = "host"
