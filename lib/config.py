@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from lib.blktap_options import BlktapOptions
 from lib.common import MAX_VDI_SIZE, FormatMax, GiB, Percent, VolumeSizeSpec, WriteCapSpec
 from lib.vdi import ImageFormat
 
@@ -8,6 +9,7 @@ ssh_output_max_lines = 20
 _volume_size: VolumeSizeSpec = 1 * GiB
 _write_volume_cap: WriteCapSpec = 2 * GiB
 write_volume_align = 1
+blktap = BlktapOptions()
 
 def set_volume_size(size: VolumeSizeSpec) -> None:
     global _volume_size
