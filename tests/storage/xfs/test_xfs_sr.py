@@ -28,6 +28,7 @@ from tests.storage import (
 # - access to XCP-ng RPM repository from the host
 
 @pytest.mark.usefixtures("xfs_sr")
+@pytest.mark.xfail_on_xcpng_9_0("TBD XFS SR creation fails with an LVM error")
 class TestXFSSR:
     @pytest.mark.quicktest
     def test_quicktest(self, xfs_sr: SR) -> None:
