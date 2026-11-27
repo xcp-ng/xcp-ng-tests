@@ -7,13 +7,16 @@
 
 import argparse
 import json
+import os
 import random
 import socket
 import struct
+import subprocess
 import sys
+import threading
 import time
 
-from typing import Any, Dict, List, Tuple
+from typing import Any, Callable, Dict, List, Tuple
 
 NBD_MAGIC = 0x4e42444d41474943  # "NBDMAGIC"
 NBD_OPT_MAGIC = 0x49484156454f5054  # "IHAVEOPT"
@@ -110,6 +113,22 @@ class Nbd:
 
     def close(self) -> None:
         self.s.close()
+
+    def reset(self) -> None:
+        """Close the connection without waiting for the data not sent yet."""
+        self.s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
+        self.s.close()
+
+    def closed_by_server(self, wait: float) -> bool:
+        self.s.settimeout(wait)
+        try:
+            return not self.s.recv(65536)
+        except socket.timeout:
+            return False
+        except OSError:
+            return True
+        finally:
+            self.s.settimeout(self.timeout)
 
     def greeting(self) -> None:
         magic, version = struct.unpack('>QQ', self.recv(16))
@@ -260,6 +279,16 @@ def pattern(rng: random.Random, length: int) -> bytes:
     block = bytes(rng.getrandbits(8) for _ in range(4096))
     return (block * (length // 4096 + 1))[:length]
 
+def reply_outcome(c: Nbd) -> Dict[str, Any]:
+    """What the server did with an invalid request: an error reply, a closed connection..."""
+    try:
+        reply = c.recv_reply()
+        return {'outcome': 'error' if reply.error else 'accepted', 'error': reply.error}
+    except socket.timeout:
+        return {'outcome': 'no reply'}
+    except (EOFError, OSError):
+        return {'outcome': 'closed'}
+
 # --- correct use of the protocol ---
 
 def cmd_handshake(args: argparse.Namespace) -> Dict[str, Any]:
@@ -368,19 +397,229 @@ def cmd_split_request(args: argparse.Namespace) -> Dict[str, Any]:
     c.disconnect()
     return result
 
+# --- invalid use of the protocol ---
+
+def cmd_leave(args: argparse.Namespace) -> Dict[str, Any]:
+    """Leave (close or reset) at a step of the handshake."""
+    c = Nbd(args.socket)
+    if args.step != 'before-greeting':
+        c.greeting()
+    if args.step == 'half-flags':
+        c.send(b'\0\0')
+    elif args.step == 'half-option-header':
+        c.client_flags()
+        c.send(struct.pack('>Q', NBD_OPT_MAGIC))
+    elif args.step == 'half-go-payload':
+        c.client_flags()
+        c.send(struct.pack('>QII', NBD_OPT_MAGIC, NBD_OPT_GO, 6) + b'\0\0\0')
+    elif args.step == 'list-not-read':
+        c.client_flags()
+        c.send_option(NBD_OPT_LIST)
+    if args.how == 'reset':
+        c.reset()
+    else:
+        c.close()
+    return {}
+
+def cmd_opt_abort(args: argparse.Namespace) -> Dict[str, Any]:
+    c = Nbd(args.socket)
+    c.greeting()
+    c.client_flags()
+    c.send_option(NBD_OPT_ABORT)
+    try:
+        reply, _ = c.recv_option_reply(NBD_OPT_ABORT)
+    except (EOFError, OSError):
+        reply = 0
+    return {'reply': reply, 'closed': c.closed_by_server(2)}
+
+def option_payload(case: str) -> Tuple[int, bytes, int]:
+    """The option, its payload and the length announced in its header, for each invalid case."""
+    return {
+        'unknown-option': (0x4242, b'xyz', 3),
+        'starttls': (NBD_OPT_STARTTLS, b'', 0),
+        'structured-reply-with-payload': (NBD_OPT_STRUCTURED_REPLY, b'1234', 4),
+        'list-meta-context': (NBD_OPT_LIST_META_CONTEXT,
+                              struct.pack('>III', 0, 1, 15) + b'base:allocation', 27),
+        'option-length-4g': (NBD_OPT_GO, b'', 0xffffffff),
+        'go-export-name-too-long': (NBD_OPT_GO, struct.pack('>I', 4096) + b'abc', 7),
+        'go-65535-info-requests': (NBD_OPT_GO, struct.pack('>IH', 0, 0xffff), 6),
+        'meta-export-name-too-long': (NBD_OPT_SET_META_CONTEXT, struct.pack('>I', 0x7fffffff), 4),
+        'meta-query-too-long': (NBD_OPT_SET_META_CONTEXT, struct.pack('>III', 0, 1, 0x7fffffff), 12),
+        'meta-query-count-too-large': (NBD_OPT_SET_META_CONTEXT, struct.pack('>II', 0, 100000), 8),
+        'meta-truncated': (NBD_OPT_SET_META_CONTEXT, b'\0\0', 2),
+    }[case]
+
+def cmd_option(args: argparse.Namespace) -> Dict[str, Any]:
+    """Send an invalid option: the server must answer an error, or close the connection."""
+    c = Nbd(args.socket, timeout=3)
+    c.greeting()
+    c.client_flags()
+    if args.case == 'bad-magic':
+        c.send(struct.pack('>QII', 0x1122334455667788, NBD_OPT_GO, 0))
+    else:
+        opt, payload, length = option_payload(args.case)
+        c.send_option(opt, payload, length)
+    try:
+        _, _, reply, length = struct.unpack('>QIII', c.recv(20))
+        c.recv(length)
+        return {'outcome': 'error' if reply & NBD_REP_ERR_BIT else 'accepted', 'reply': reply}
+    except socket.timeout:
+        return {'outcome': 'no reply'}
+    except (EOFError, OSError):
+        return {'outcome': 'closed'}
+
+def cmd_request(args: argparse.Namespace) -> Dict[str, Any]:
+    """Send an invalid request: the server must answer an error, or close the connection."""
+    c = Nbd(args.socket, timeout=3)
+    c.handshake()
+    cmd, offset, length, flags, magic = {
+        'bad-magic': (NBD_CMD_READ, 0, SECTOR, 0, 0xdeadbeef),
+        'unaligned-offset': (NBD_CMD_READ, 1, SECTOR, 0, NBD_REQUEST_MAGIC),
+        'unaligned-length': (NBD_CMD_READ, 0, 100, 0, NBD_REQUEST_MAGIC),
+        'zero-length': (NBD_CMD_READ, 0, 0, 0, NBD_REQUEST_MAGIC),
+        'past-the-end': (NBD_CMD_READ, c.size, SECTOR, 0, NBD_REQUEST_MAGIC),
+        'across-the-end': (NBD_CMD_READ, c.size - SECTOR, 2 * SECTOR, 0, NBD_REQUEST_MAGIC),
+        'offset-2-63': (NBD_CMD_READ, 1 << 63, SECTOR, 0, NBD_REQUEST_MAGIC),
+        'read-4g': (NBD_CMD_READ, 0, 0xfffffe00, 0, NBD_REQUEST_MAGIC),
+        'flush': (NBD_CMD_FLUSH, 0, 0, 0, NBD_REQUEST_MAGIC),
+        'trim': (NBD_CMD_TRIM, 0, SECTOR, 0, NBD_REQUEST_MAGIC),
+        'cache': (NBD_CMD_CACHE, 0, SECTOR, 0, NBD_REQUEST_MAGIC),
+        'write-zeroes': (NBD_CMD_WRITE_ZEROES, 0, SECTOR, 0, NBD_REQUEST_MAGIC),
+        'unknown-command': (0x42, 0, SECTOR, 0, NBD_REQUEST_MAGIC),
+        'unknown-flags': (NBD_CMD_READ, 0, SECTOR, 0x8000, NBD_REQUEST_MAGIC),
+    }[args.case]
+    c.send_request(cmd, offset, length, flags, magic=magic)
+    return reply_outcome(c)
+
+def cmd_read_size(args: argparse.Namespace) -> Dict[str, Any]:
+    """One read of the given length, after a handshake asking the block sizes or not."""
+    c = Nbd(args.socket, timeout=10)
+    c.greeting()
+    c.client_flags()
+    if args.handshake == 'export-name':
+        c.opt_export_name()
+    else:
+        c.opt_info_go(NBD_OPT_GO, (NBD_INFO_BLOCK_SIZE,) if args.handshake == 'go' else ())
+    try:
+        reply = c.read(0, args.length)
+        return {'outcome': 'error' if reply.error else 'read', 'length': len(reply.data)}
+    except (EOFError, OSError):
+        return {'outcome': 'closed'}
+
+def cmd_close_in_flight(args: argparse.Namespace) -> Dict[str, Any]:
+    """Leave (close or reset) with reads in flight, or with a write payload half sent."""
+    c = Nbd(args.socket)
+    c.handshake()
+    if args.what == 'reads':
+        for i in range(8):
+            c.send_request(NBD_CMD_READ, i * MiB, MiB)
+    else:
+        c.send(struct.pack('>IHHQQI', NBD_REQUEST_MAGIC, 0, NBD_CMD_WRITE, 1, 0, MiB) + b'\0' * (MiB // 2))
+    time.sleep(0.5)
+    if args.how == 'reset':
+        c.reset()
+    else:
+        c.close()
+    return {}
+
+# --- probes of the tapdisk, while a client misbehaves ---
+
+def run_probe(args: List[str], timeout: float) -> None:
+    """Run a probe command, killed (not waited for: a stuck dd can't die) after timeout."""
+    p = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        rc = p.wait(timeout)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        threading.Thread(target=p.wait, daemon=True).start()
+        raise
+    if rc:
+        raise OSError(f"{args[0]} exited with {rc}")
+
+def probe_nbd(args: argparse.Namespace) -> None:
+    c = Nbd(args.socket, timeout=args.secs + 5)
+    c.handshake()
+    c.read(0, SECTOR)
+    c.disconnect()
+
+def probe_control(args: argparse.Namespace) -> None:
+    run_probe(['tap-ctl', 'list', '-p', str(args.pid)], args.secs + 5)
+
+def probe_blkdev(args: argparse.Namespace) -> None:
+    run_probe(['dd', f'if=/dev/xen/blktap-2/tapdev{args.minor}', 'of=/dev/null', 'bs=4k', 'count=1',
+               f'skip={random.randrange(256)}', 'iflag=direct', 'status=none'], args.secs + 5)
+
+def cpu_ticks(pid: int) -> int:
+    with open(f'/proc/{pid}/stat') as f:
+        fields = f.read().rsplit(')', 1)[1].split()
+    return int(fields[11]) + int(fields[12])
+
+def cmd_probe(args: argparse.Namespace) -> Dict[str, Any]:
+    """
+    For secs seconds, probe the tapdisk in parallel and repeatedly: new NBD clients, its control
+    socket (tap-ctl list) and its block device; and measure its CPU usage.
+    """
+    if not os.path.exists(f'/proc/{args.pid}'):
+        return {'alive': False}
+    stop = threading.Event()
+    results = {}
+
+    def run(name: str, probe: Callable[[argparse.Namespace], None]) -> None:
+        latencies = []
+        failure = ''
+        while not stop.is_set():
+            start = time.time()
+            try:
+                probe(args)
+            except Exception as e:
+                failure = repr(e)
+                break
+            latencies.append(time.time() - start)
+            stop.wait(0.2)
+        results[name] = {'count': len(latencies), 'max_ms': int(max(latencies, default=0) * 1000),
+                         'failure': failure}
+
+    threads = [threading.Thread(target=run, args=(name, probe)) for name, probe in
+               (('nbd', probe_nbd), ('tap-ctl', probe_control), ('blkdev', probe_blkdev))]
+    ticks = cpu_ticks(args.pid)
+    for t in threads:
+        t.start()
+    time.sleep(args.secs)
+    alive = os.path.exists(f'/proc/{args.pid}')
+    cpu = 100 * (cpu_ticks(args.pid) - ticks) / os.sysconf('SC_CLK_TCK') / args.secs if alive else 0
+    stop.set()
+    for t in threads:
+        t.join()
+    return {'alive': alive, 'probes': results, 'cpu': cpu}
+
 COMMANDS = {
     'handshake': cmd_handshake,
     'rw': cmd_rw,
     'structured-read': cmd_structured_read,
     'block-status': cmd_block_status,
     'split-request': cmd_split_request,
+    'leave': cmd_leave,
+    'opt-abort': cmd_opt_abort,
+    'option': cmd_option,
+    'request': cmd_request,
+    'read-size': cmd_read_size,
+    'close-in-flight': cmd_close_in_flight,
+    'probe': cmd_probe,
 }
 
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument('command', choices=sorted(COMMANDS))
     parser.add_argument('--socket', help="unix socket of the NBD server")
+    parser.add_argument('--pid', type=int, help="pid of the tapdisk")
+    parser.add_argument('--minor', type=int, help="minor of the tapdisk")
     parser.add_argument('--handshake', default='go')
+    parser.add_argument('--step')
+    parser.add_argument('--how', default='close')
+    parser.add_argument('--case')
+    parser.add_argument('--what', default='reads')
+    parser.add_argument('--length', type=int, default=2 * MiB)
+    parser.add_argument('--secs', type=float, default=3)
     args = parser.parse_args()
     print(json.dumps(COMMANDS[args.command](args)))
     sys.stdout.flush()
