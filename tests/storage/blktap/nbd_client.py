@@ -707,6 +707,72 @@ def cmd_slow_consumer(args: argparse.Namespace) -> Dict[str, Any]:
         result['structured' if structured else 'simple'] = {'reads': 64, 'mismatches': mismatches}
     return result
 
+# --- clients across a pause of the tapdisk ---
+
+def no_data(c: Nbd, wait: float) -> bool:
+    """Nothing received within wait seconds (and the connection still open)."""
+    c.s.settimeout(wait)
+    try:
+        c.s.recv(1, socket.MSG_PEEK)
+        return False
+    except socket.timeout:
+        return True
+    finally:
+        c.s.settimeout(c.timeout)
+
+def tap_ctl(op: str, args: argparse.Namespace) -> None:
+    subprocess.check_call(['tap-ctl', op, '-p', str(args.pid), '-m', str(args.minor)])
+
+def cmd_pause(args: argparse.Namespace) -> Dict[str, Any]:
+    """
+    Clients across a pause of the tapdisk: a request sent during the pause, a handshake sent
+    during the pause, a client connecting during the pause.
+    """
+    c = Nbd(args.socket)
+    c.handshake()
+    h = Nbd(args.socket)
+    h.greeting()
+    tap_ctl('pause', args)
+    handle = c.send_request(NBD_CMD_READ, 4096, 4096)
+    # the whole handshake, its replies read after the unpause
+    h.client_flags()
+    h.send_option(NBD_OPT_GO, struct.pack('>IHH', 0, 1, NBD_INFO_BLOCK_SIZE))
+    n = Nbd(args.socket)
+    result = {'request_served_in_pause': not no_data(c, 2),
+              'new_client_served_in_pause': not no_data(n, 1)}
+    tap_ctl('unpause', args)
+    while h.recv_option_reply(NBD_OPT_GO)[0] != NBD_REP_ACK:
+        pass
+    reply = c.recv_reply(4096)
+    result['request'] = reply.handle == handle and not reply.error
+    result['handshake'] = h.read(0, 4096).error == 0
+    n.handshake()
+    result['new_client'] = n.read(0, 4096).error == 0
+    result['first_client'] = c.read(0, 2 * MiB).error == 0
+    for x in (c, h, n):
+        x.disconnect()
+    return result
+
+def cmd_pause_no_free_request(args: argparse.Namespace) -> Dict[str, Any]:
+    """A client with all its requests in flight, replies not read, across a pause, then one more."""
+    c = Nbd(args.socket)
+    c.handshake()
+    offsets = {}
+    for i in range(8):
+        offsets[c.send_request(NBD_CMD_READ, i * 2 * MiB, 2 * MiB)] = i * 2 * MiB
+    time.sleep(1)
+    tap_ctl('pause', args)
+    tap_ctl('unpause', args)
+    offsets[c.send_request(NBD_CMD_READ, 16 * MiB, 2 * MiB)] = 16 * MiB
+    replies = 0
+    try:
+        for _ in offsets:
+            if not c.recv_reply(2 * MiB, offsets).error:
+                replies += 1
+    except (EOFError, OSError):
+        pass
+    return {'sent': len(offsets), 'replies': replies}
+
 COMMANDS = {
     'handshake': cmd_handshake,
     'rw': cmd_rw,
@@ -723,6 +789,8 @@ COMMANDS = {
     'stall': cmd_stall,
     'slow-reader': cmd_slow_reader,
     'slow-consumer': cmd_slow_consumer,
+    'pause': cmd_pause,
+    'pause-no-free-request': cmd_pause_no_free_request,
 }
 
 def main() -> None:

@@ -446,3 +446,26 @@ def test_nbd_slow_consumer(nbd_client: NbdClient) -> None:
     for kind in ('simple', 'structured'):
         assert result[kind]['mismatches'] == 0, \
             f"{result[kind]['mismatches']} {kind} replies of {result[kind]['reads']} received slowly are wrong"
+
+@pytest.mark.no_vm
+@pytest.mark.parametrize('image', ['qcow2'], indirect=True)
+def test_nbd_pause(nbd_client: NbdClient) -> None:
+    """Across a pause of the tapdisk: nothing served during the pause, everything after."""
+    result = nbd_client.run('pause')
+    assert not result['request_served_in_pause'], \
+        "a request was served during the pause"
+    assert not result['new_client_served_in_pause'], \
+        "a new client was served during the pause"
+    for what in ('request', 'handshake', 'new_client', 'first_client'):
+        assert result[what], \
+            f"after the unpause, the {what.replace('_', ' ')} sent during the pause was not served"
+
+@pytest.mark.no_vm
+@pytest.mark.parametrize('image', ['qcow2'], indirect=True)
+def test_nbd_pause_no_free_request(nbd_client: NbdClient) -> None:
+    """A client with all its requests in flight across a pause gets all its replies, and its next ones."""
+    # its requests are released once their replies are sent: the unpause used to read its next
+    # request with no free request, and closed its connection
+    result = nbd_client.run('pause-no-free-request')
+    assert result['replies'] == result['sent'], \
+        f"the client got {result['replies']} replies of {result['sent']} after the pause"
