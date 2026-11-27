@@ -20,6 +20,7 @@ from typing import Any, Callable, Dict, List, Tuple
 
 NBD_MAGIC = 0x4e42444d41474943  # "NBDMAGIC"
 NBD_OPT_MAGIC = 0x49484156454f5054  # "IHAVEOPT"
+NBD_OLD_VERSION = 0x0000420281861253
 NBD_REP_MAGIC = 0x3e889045565a9
 NBD_REQUEST_MAGIC = 0x25609513
 NBD_SIMPLE_REPLY_MAGIC = 0x67446698
@@ -85,12 +86,27 @@ def connect(path: str, timeout: float) -> socket.socket:
     s.connect(path)
     return s
 
+def connect_fdpass(path: str, timeout: float) -> socket.socket:
+    """Pass one end of a socketpair to a tapdisk fd receiver, as xapi-nbd does."""
+    ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    receiver = connect(path, timeout)
+    try:
+        receiver.sendmsg([b'xcp-ng-tests\0'],
+                         [(socket.SOL_SOCKET, socket.SCM_RIGHTS, struct.pack('i', theirs.fileno()))])
+        # the fd receiver closes the connection once it got the fd
+        receiver.recv(1)
+    finally:
+        receiver.close()
+    theirs.close()
+    ours.settimeout(timeout)
+    return ours
+
 class Nbd:
     """A newstyle NBD connection, with low level helpers to break the protocol."""
 
-    def __init__(self, path: str, timeout: float = TIMEOUT) -> None:
+    def __init__(self, path: str, timeout: float = TIMEOUT, fdpass: bool = False) -> None:
         self.timeout = timeout
-        self.s = connect(path, timeout)
+        self.s = connect_fdpass(path, timeout) if fdpass else connect(path, timeout)
         self.size = 0
         self.gflags = 0
         self.no_zeroes = False
@@ -773,6 +789,18 @@ def cmd_pause_no_free_request(args: argparse.Namespace) -> Dict[str, Any]:
         pass
     return {'sent': len(offsets), 'replies': replies}
 
+# --- the oldstyle negotiation ---
+
+def cmd_oldstyle(args: argparse.Namespace) -> Dict[str, Any]:
+    """The oldstyle negotiation (the fd receiver of the oldstyle server), then a read."""
+    c = Nbd(args.fdpass, fdpass=True)
+    magic, version, size, _ = struct.unpack('>QQQI', c.recv(28))
+    c.recv(124)
+    result = {'magic': magic == NBD_MAGIC and version == NBD_OLD_VERSION, 'size': size,
+              'read_error': c.read(0, 4096).error}
+    c.close()
+    return result
+
 COMMANDS = {
     'handshake': cmd_handshake,
     'rw': cmd_rw,
@@ -785,6 +813,7 @@ COMMANDS = {
     'request': cmd_request,
     'read-size': cmd_read_size,
     'close-in-flight': cmd_close_in_flight,
+    'oldstyle': cmd_oldstyle,
     'probe': cmd_probe,
     'stall': cmd_stall,
     'slow-reader': cmd_slow_reader,
@@ -797,6 +826,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument('command', choices=sorted(COMMANDS))
     parser.add_argument('--socket', help="unix socket of the NBD server")
+    parser.add_argument('--fdpass', help="fd receiver of the NBD server")
     parser.add_argument('--pid', type=int, help="pid of the tapdisk")
     parser.add_argument('--minor', type=int, help="minor of the tapdisk")
     parser.add_argument('--handshake', default='go')

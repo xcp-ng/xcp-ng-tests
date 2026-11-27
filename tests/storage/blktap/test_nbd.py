@@ -469,3 +469,16 @@ def test_nbd_pause_no_free_request(nbd_client: NbdClient) -> None:
     result = nbd_client.run('pause-no-free-request')
     assert result['replies'] == result['sent'], \
         f"the client got {result['replies']} replies of {result['sent']} after the pause"
+
+@pytest.mark.no_vm
+@pytest.mark.parametrize('image', ['qcow2'], indirect=True)
+def test_nbd_oldstyle(nbd_client: NbdClient) -> None:
+    """The oldstyle negotiation, through the fd receiver of the oldstyle NBD server, then a read."""
+    fd_receiver = f'/var/run/blktap-control/nbdserver{nbd_client.pid}.{nbd_client.minor}'
+    result = nbd_client.run('oldstyle', fdpass=fd_receiver)
+    assert result['magic'], \
+        "the oldstyle greeting doesn't start with NBDMAGIC and the oldstyle magic"
+    assert result['size'] == IMAGE_SIZE, \
+        f"the export size is {result['size']}, expected {IMAGE_SIZE}"
+    assert result['read_error'] == 0, \
+        f"a read after the oldstyle negotiation failed with error {result['read_error']}"
