@@ -68,6 +68,26 @@ def nbd_client_result(output: str) -> dict[str, Any]:
     except (IndexError, ValueError):
         raise AssertionError(f"the NBD client failed:\n{output}") from None
 
+class NbdClientProcess:
+    """A command of the NBD client running in the background in dom0."""
+
+    def __init__(self, host: Host, pid: int, output_path: str) -> None:
+        self.host = host
+        self.pid = pid
+        self.output_path = output_path
+
+    def running(self) -> bool:
+        return self.host.ssh_with_result(f'test -d /proc/{self.pid}').returncode == 0
+
+    def wait(self) -> dict[str, Any]:
+        wait_for(lambda: not self.running(),
+                 f"Wait for the NBD client {self.pid} to finish", timeout_secs=60, retry_delay_secs=1)
+        return nbd_client_result(self.host.ssh(f'cat {self.output_path}'))
+
+    def cleanup(self) -> None:
+        self.host.ssh(f'kill {self.pid}', check=False)
+        self.host.ssh(f'rm -f {self.output_path}')
+
 class NbdClient:
     """The NBD client of nbd_client.py, run in dom0 on the NBD server of a tapdisk."""
 
@@ -77,6 +97,7 @@ class NbdClient:
         self.pid = pid
         self.minor = minor
         self.socket = f'/var/run/blktap-control/nbd{pid}.{minor}'
+        self.processes: list[NbdClientProcess] = []
 
     def _command(self, command: str, options: dict[str, str | int | float]) -> str:
         args = ['python3', self.script, command,
@@ -88,3 +109,15 @@ class NbdClient:
     def run(self, command: str, **options: str | int | float) -> dict[str, Any]:
         """Run a command of the client, return what it observed."""
         return nbd_client_result(self.host.ssh(self._command(command, options)))
+
+    def start(self, command: str, **options: str | int | float) -> NbdClientProcess:
+        """Run a command of the client in the background."""
+        output_path = self.host.ssh('mktemp /tmp/nbd-client-XXXXXX.out')
+        pid = self.host.ssh(f'setsid {self._command(command, options)} > {output_path} 2>&1 < /dev/null & echo $!')
+        process = NbdClientProcess(self.host, int(pid), output_path)
+        self.processes.append(process)
+        return process
+
+    def cleanup(self) -> None:
+        for process in self.processes:
+            process.cleanup()
