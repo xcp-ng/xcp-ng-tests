@@ -207,6 +207,9 @@ NBD_REP_ACK = 1
 # fixed newstyle and no zeroes
 NBD_GLOBAL_FLAGS = 3
 
+# a client stops for HOLD_SECS, while the tapdisk is probed for PROBE_SECS
+HOLD_SECS = 4
+PROBE_SECS = 3
 # the probes of a responsive tapdisk get their answers within MAX_PROBE_MS, and the
 # tapdisk stays mostly idle: it neither blocks nor spins
 MAX_PROBE_MS = 2000
@@ -412,3 +415,84 @@ def test_nbd_max_request_size(nbd_client: NbdClient, handshake: str) -> None:
     result = nbd_client.run('read-size', handshake=handshake, length=BLOCK_SIZES[2] + 512)
     assert result['outcome'] == 'closed', \
         f"a read larger than the max block size got the outcome {result}"
+
+@pytest.mark.no_vm
+@pytest.mark.parametrize('image', ['qcow2', 'vhd'], indirect=True)
+@pytest.mark.parametrize('step', ['handshake-half-flags', 'handshake-half-option-header',
+                                  'handshake-option-payload-missing', 'handshake-half-go-payload'])
+def test_nbd_stalled_handshake(nbd_client: NbdClient, step: str) -> None:
+    """A client stopping in the middle of the handshake doesn't block the tapdisk."""
+    # A client can stop sending at any point: stuck, slow, or on purpose. tapdisk used to
+    # receive the NBD messages with blocking loops in its event loop: a client stopping in the
+    # middle of one froze the whole tapdisk, the I/O of the VBD and its control socket included
+    # (xapi-nbd runs tap-ctl list for each new connection).
+    stalled = nbd_client.start('stall', step=step, hold=HOLD_SECS)
+    assert_responsive(nbd_client.run('probe', secs=PROBE_SECS), f"while a client stalls ({step})")
+    # the server may wait for the client, or close its connection after a timeout
+    result = stalled.wait()
+    assert result['outcome'] in ('served', 'closed'), \
+        f"the client that stalled got the outcome {result}"
+
+@pytest.mark.no_vm
+@pytest.mark.parametrize('image', ['qcow2', 'vhd'], indirect=True)
+def test_nbd_stalled_request_header(nbd_client: NbdClient) -> None:
+    """A client stopping in the middle of a request header doesn't block the tapdisk."""
+    # As in test_nbd_stalled_handshake, in a request header: once the client goes on, its read
+    # must be served as if nothing happened.
+    stalled = nbd_client.start('stall', step='half-request-header', hold=HOLD_SECS)
+    assert_responsive(nbd_client.run('probe', secs=PROBE_SECS), "while a client stalls in a request header")
+    result = stalled.wait()
+    assert result == {'outcome': 'served'}, \
+        f"the read completed after the stall got the outcome {result}"
+
+@pytest.mark.no_vm
+@pytest.mark.parametrize('image', ['qcow2', 'vhd'], indirect=True)
+@pytest.mark.parametrize('step', ['write-payload-missing', 'write-payload-half'])
+def test_nbd_stalled_write(nbd_client: NbdClient, step: str) -> None:
+    """A client stopping in the middle of a write doesn't block the tapdisk, then completes the write."""
+    # As in test_nbd_stalled_handshake, in a write: once the client goes on, the payload
+    # received in several parts must be written whole.
+    stalled = nbd_client.start('stall', step=step, hold=HOLD_SECS)
+    assert_responsive(nbd_client.run('probe', secs=PROBE_SECS), f"while a client stalls ({step})")
+    result = stalled.wait()
+    assert result == {'outcome': 'served', 'same_data': True}, \
+        f"the write completed after the stall got the outcome {result}"
+
+@pytest.mark.no_vm
+@pytest.mark.parametrize('image', ['qcow2'], indirect=True)
+def test_nbd_stalled_write_left(host: Host, nbd_client: NbdClient) -> None:
+    """A client leaving in the middle of a write payload: its connection is released."""
+    # The server waiting for the rest of a write payload must still notice the end of the
+    # connection: otherwise it keeps the connection, its buffers and its fd until the tapdisk
+    # exits. The number of sockets of the tapdisk shows it.
+    sockets = tapdisk_sockets(host, nbd_client.pid)
+    stalled = nbd_client.start('stall', step='write-payload-half', hold=1, ending='leave')
+    stalled.wait()
+    wait_for(lambda: tapdisk_sockets(host, nbd_client.pid) == sockets,
+             "Wait for the tapdisk to release the connection of the client", timeout_secs=10, retry_delay_secs=1)
+    assert_nbd_server_alive(nbd_client, "after a client left in the middle of a write")
+
+@pytest.mark.no_vm
+@pytest.mark.parametrize('image', ['qcow2', 'vhd'], indirect=True)
+@pytest.mark.parametrize('length', [4096, 2 * MiB], ids=['4k', '2m'])
+def test_nbd_slow_reader(nbd_client: NbdClient, length: int) -> None:
+    """A client not reading its replies doesn't block the tapdisk, and gets them all later."""
+    # tapdisk used to send its replies with a blocking send(): a client not reading them froze the
+    # whole tapdisk, the I/O of the VBD and its control socket included
+    reader = nbd_client.start('slow-reader', length=length, hold=HOLD_SECS)
+    assert_responsive(nbd_client.run('probe', secs=PROBE_SECS), "while a client doesn't read its replies")
+    result = reader.wait()
+    assert result['replies'] == result['sent'] and result['same_handles'], \
+        f"the client that didn't read its replies got {result}"
+
+@pytest.mark.no_vm
+@pytest.mark.parametrize('image', ['qcow2', 'vhd'], indirect=True)
+def test_nbd_slow_consumer(nbd_client: NbdClient) -> None:
+    """Replies received slowly, in small pieces: each arrives whole, with the right data."""
+    # A client reading slowly gets its replies in many small pieces: the server must resume
+    # each reply where the previous send stopped, its header, its data and each chunk of a
+    # structured reply, or the client gets a reply mixed with the next one.
+    result = nbd_client.run('slow-consumer')
+    for kind in ('simple', 'structured'):
+        assert result[kind]['mismatches'] == 0, \
+            f"{result[kind]['mismatches']} {kind} replies of {result[kind]['reads']} received slowly are wrong"

@@ -96,12 +96,17 @@ class Nbd:
         self.no_zeroes = False
         self.block_sizes = (0, 0, 0)
         self.next_handle = 1
+        # to receive the replies slowly: at most recv_chunk bytes at a time, recv_delay apart
+        self.recv_chunk = 4 * MiB
+        self.recv_delay = 0.0
 
     def recv(self, size: int) -> bytes:
         chunks = []
         got = 0
         while got < size:
-            chunk = self.s.recv(size - got)
+            if self.recv_delay:
+                time.sleep(self.recv_delay)
+            chunk = self.s.recv(min(size - got, self.recv_chunk))
             if not chunk:
                 raise EOFError(f"connection closed by the server after {got}/{size} bytes")
             chunks.append(chunk)
@@ -592,6 +597,116 @@ def cmd_probe(args: argparse.Namespace) -> Dict[str, Any]:
         t.join()
     return {'alive': alive, 'probes': results, 'cpu': cpu}
 
+# --- clients stalling or reading slowly ---
+
+def cmd_stall(args: argparse.Namespace) -> Dict[str, Any]:
+    """Stop in the middle of a message for hold seconds, then send the rest."""
+    c = Nbd(args.socket, timeout=10)
+    rng = random.Random(0)
+    data = pattern(rng, MiB)
+    write_header = struct.pack('>IHHQQI', NBD_REQUEST_MAGIC, 0, NBD_CMD_WRITE, 99, 0, len(data))
+    go_payload = struct.pack('>IHH', 0, 1, NBD_INFO_BLOCK_SIZE)
+    # what is sent before the stall, and the rest
+    if args.step.startswith('handshake-'):
+        c.greeting()
+        flags = struct.pack('>I', NBD_FLAG_FIXED_NEWSTYLE)
+        go = struct.pack('>QII', NBD_OPT_MAGIC, NBD_OPT_GO, len(go_payload)) + go_payload
+        message = flags + go
+        cut = {'handshake-half-flags': 2, 'handshake-half-option-header': 4 + 12,
+               'handshake-option-payload-missing': 4 + 16, 'handshake-half-go-payload': 4 + 16 + 6}[args.step]
+    else:
+        c.handshake()
+        if args.step == 'half-request-header':
+            message = struct.pack('>IHHQQI', NBD_REQUEST_MAGIC, 0, NBD_CMD_READ, 99, 0, SECTOR)
+            cut = 12
+        else:
+            message = write_header + data
+            cut = len(write_header) + (0 if args.step == 'write-payload-missing' else len(data) // 2)
+    c.send(message[:cut])
+    time.sleep(args.hold)
+    if args.ending == 'leave':
+        c.close()
+        return {}
+    try:
+        c.send(message[cut:])
+        if args.step.startswith('handshake-'):
+            while c.recv_option_reply(NBD_OPT_GO)[0] != NBD_REP_ACK:
+                pass
+            reply = c.read(0, SECTOR)
+        else:
+            reply = c.recv_reply(SECTOR if args.step == 'half-request-header' else 0)
+    except (EOFError, OSError):
+        return {'outcome': 'closed'}
+    result: Dict[str, Any] = {'outcome': 'error' if reply.error else 'served'}
+    if args.step.startswith('write-'):
+        result['same_data'] = c.read(0, len(data)).data == data
+    return result
+
+def cmd_slow_reader(args: argparse.Namespace) -> Dict[str, Any]:
+    """Keep 16 MiB of reads in flight without reading the replies for hold seconds, then read them."""
+    c = Nbd(args.socket)
+    # a small receive buffer: the send buffer of the server fills up quickly
+    c.s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+    c.handshake()
+    length = args.length
+    handles = []
+    # without blocking: the server stops reading a client whose requests are all in use, then
+    # our own send buffer fills up
+    c.s.setblocking(False)
+    for i in range(min(16 * MiB // length, 128)):
+        header = struct.pack('>IHHQQI', NBD_REQUEST_MAGIC, 0, NBD_CMD_READ, c.next_handle,
+                             i * length % c.size, length)
+        try:
+            sent = c.s.send(header)
+        except BlockingIOError:
+            break
+        if sent != len(header):
+            c.s.settimeout(c.timeout)
+            c.send(header[sent:])
+            c.s.setblocking(False)
+        handles.append(c.next_handle)
+        c.next_handle += 1
+    c.s.settimeout(c.timeout)
+    time.sleep(args.hold)
+    replies = []
+    try:
+        for _ in handles:
+            replies.append(c.recv_reply(length).handle)
+    except (EOFError, OSError) as e:
+        return {'sent': len(handles), 'replies': len(replies), 'failure': repr(e)}
+    c.disconnect()
+    return {'sent': len(handles), 'replies': len(replies), 'same_handles': sorted(replies) == handles}
+
+def cmd_slow_consumer(args: argparse.Namespace) -> Dict[str, Any]:
+    """Pipelined reads whose replies are received slowly, in 16 KiB pieces: they must arrive whole."""
+    length = MiB
+    c = Nbd(args.socket)
+    c.handshake()
+    rng = random.Random(0)
+    blocks = [pattern(rng, length) for _ in range(16)]
+    for i, data in enumerate(blocks):
+        c.write(i * length, data)
+    c.disconnect()
+    result: Dict[str, Any] = {}
+    for structured in (False, True):
+        c = Nbd(args.socket)
+        c.handshake(structured=structured)
+        c.recv_chunk = 16 * 1024
+        c.recv_delay = 0.0005
+        pending = {}
+        mismatches = 0
+        for i in range(64):
+            block = i % len(blocks)
+            pending[c.send_request(NBD_CMD_READ, block * length, length)] = block
+        offsets = {handle: block * length for handle, block in pending.items()}
+        while pending:
+            reply = c.recv_reply(length, offsets)
+            block = pending.pop(reply.handle)
+            mismatches += reply.error != 0 or reply.data != blocks[block]
+        c.disconnect()
+        result['structured' if structured else 'simple'] = {'reads': 64, 'mismatches': mismatches}
+    return result
+
 COMMANDS = {
     'handshake': cmd_handshake,
     'rw': cmd_rw,
@@ -605,6 +720,9 @@ COMMANDS = {
     'read-size': cmd_read_size,
     'close-in-flight': cmd_close_in_flight,
     'probe': cmd_probe,
+    'stall': cmd_stall,
+    'slow-reader': cmd_slow_reader,
+    'slow-consumer': cmd_slow_consumer,
 }
 
 def main() -> None:
@@ -618,7 +736,9 @@ def main() -> None:
     parser.add_argument('--how', default='close')
     parser.add_argument('--case')
     parser.add_argument('--what', default='reads')
+    parser.add_argument('--ending', default='resume')
     parser.add_argument('--length', type=int, default=2 * MiB)
+    parser.add_argument('--hold', type=float, default=4)
     parser.add_argument('--secs', type=float, default=3)
     args = parser.parse_args()
     print(json.dumps(COMMANDS[args.command](args)))

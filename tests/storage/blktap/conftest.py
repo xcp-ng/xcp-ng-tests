@@ -175,4 +175,6 @@ def nbd_client_script(host: Host) -> Generator[str, None, None]:
 def nbd_client(host: Host, tapctl: TapCtl, image: str, nbd_client_script: str) -> Generator[NbdClient, None, None]:
     """An NBD client of the NBD server of a tapdisk on image."""
     pid, minor = tapctl.create(image)
-    yield NbdClient(host, nbd_client_script, pid, minor)
+    client = NbdClient(host, nbd_client_script, pid, minor)
+    yield client
+    client.cleanup()
