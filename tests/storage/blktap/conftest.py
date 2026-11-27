@@ -6,7 +6,7 @@ import logging
 import uuid
 
 from lib.blktap import TapCtl, TapCtlError, VBDConnector
-from tests.storage.blktap import wait_for_tapdisk_exit
+from tests.storage.blktap import NBD_CLIENT_SCRIPT, NbdClient, wait_for_tapdisk_exit
 
 from typing import TYPE_CHECKING, Callable, Generator
 
@@ -162,3 +162,17 @@ def vbd_connector(host: Host) -> Generator[VBDConnector, None, None]:
     conn = TrackingVBDConnector(host)
     yield conn
     conn.cleanup()
+
+@pytest.fixture(scope='module')
+def nbd_client_script(host: Host) -> Generator[str, None, None]:
+    """The NBD client of the NBD tests, copied to dom0."""
+    path = host.ssh('mktemp /tmp/nbd-client-XXXXXX.py')
+    host.scp(NBD_CLIENT_SCRIPT, path)
+    yield path
+    host.ssh(f'rm -f {path}')
+
+@pytest.fixture
+def nbd_client(host: Host, tapctl: TapCtl, image: str, nbd_client_script: str) -> Generator[NbdClient, None, None]:
+    """An NBD client of the NBD server of a tapdisk on image."""
+    pid, minor = tapctl.create(image)
+    yield NbdClient(host, nbd_client_script, pid, minor)
