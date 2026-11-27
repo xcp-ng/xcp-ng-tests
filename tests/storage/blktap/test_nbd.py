@@ -10,7 +10,7 @@ from lib.blktap import TapCtl
 from lib.common import MiB, wait_for
 from tests.storage.blktap import wait_for_tapdisk_exit
 
-from typing import TYPE_CHECKING, Generator
+from typing import TYPE_CHECKING, Any, Generator
 
 if TYPE_CHECKING:
     from lib.common import Defer
@@ -203,8 +203,33 @@ def test_close_with_nbd_reads_in_flight(
 IMAGE_SIZE = 100 * MiB
 # the block sizes announced by tapdisk: min, preferred, max
 BLOCK_SIZES = [512, 4096, 2 * MiB]
+NBD_REP_ACK = 1
 # fixed newstyle and no zeroes
 NBD_GLOBAL_FLAGS = 3
+
+# the probes of a responsive tapdisk get their answers within MAX_PROBE_MS, and the
+# tapdisk stays mostly idle: it neither blocks nor spins
+MAX_PROBE_MS = 2000
+MAX_IDLE_CPU = 20
+
+def assert_responsive(probe: dict[str, Any], situation: str) -> None:
+    """The probes of the NBD client got their answers in time, without the tapdisk spinning."""
+    assert probe['alive'], \
+        f"the tapdisk died {situation}"
+    for name, result in probe['probes'].items():
+        assert not result['failure'], \
+            f"{name} probe of the tapdisk failed {situation}: {result['failure']}"
+        assert result['count'] > 0 and result['max_ms'] < MAX_PROBE_MS, \
+            f"{name} probe of the tapdisk took {result['max_ms']} ms {situation}"
+    assert probe['cpu'] < MAX_IDLE_CPU, \
+        f"the tapdisk used {probe['cpu']:.0f}% CPU {situation}: it spins"
+
+def assert_nbd_server_alive(nbd_client: NbdClient, situation: str) -> None:
+    """New NBD clients, tap-ctl list and the block device are served, the tapdisk is idle."""
+    assert_responsive(nbd_client.run('probe', secs=1), situation)
+
+def tapdisk_sockets(host: Host, pid: int) -> int:
+    return int(host.ssh(f'ls -l /proc/{pid}/fd | grep -c socket:'))
 
 @pytest.mark.no_vm
 @pytest.mark.parametrize('image', ['qcow2', 'vhd'], indirect=True)
@@ -300,3 +325,90 @@ def test_nbd_split_request(nbd_client: NbdClient) -> None:
         f"the write sent in pieces got the reply (handle, error) {result['write']}"
     assert result['same_data'], \
         "the data read back differ from the write sent in pieces"
+
+@pytest.mark.no_vm
+@pytest.mark.parametrize('image', ['qcow2'], indirect=True)
+@pytest.mark.parametrize('how', ['close', 'reset'])
+@pytest.mark.parametrize('step', ['before-greeting', 'half-flags', 'half-option-header', 'half-go-payload',
+                                  'list-not-read'])
+def test_nbd_client_leaving_handshake(nbd_client: NbdClient, step: str, how: str) -> None:
+    """The tapdisk keeps serving after a client left in the middle of the handshake."""
+    # A client can disappear at any point: a crash, a backup killed, a network error. Whatever
+    # the state of its handshake, the server must release its connection, without spinning on
+    # its closed fd or blocking the other users of the tapdisk, the VBD of the VM included.
+    nbd_client.run('leave', step=step, how=how)
+    assert_nbd_server_alive(nbd_client, f"after a client left the handshake ({step}, {how})")
+
+@pytest.mark.no_vm
+@pytest.mark.parametrize('image', ['qcow2'], indirect=True)
+@pytest.mark.parametrize('how', ['close', 'reset'])
+@pytest.mark.parametrize('what', ['reads', 'write'])
+def test_nbd_client_leaving_requests(nbd_client: NbdClient, what: str, how: str) -> None:
+    """The tapdisk keeps serving after a client left with reads in flight or a write payload half sent."""
+    # The same with requests in flight: their replies must go neither to the closed fd nor to
+    # another connection that got the same fd number, and a write payload half received must
+    # be dropped.
+    nbd_client.run('close-in-flight', what=what, how=how)
+    assert_nbd_server_alive(nbd_client, f"after a client left ({what} in flight, {how})")
+
+@pytest.mark.no_vm
+@pytest.mark.parametrize('image', ['qcow2'], indirect=True)
+def test_nbd_opt_abort(nbd_client: NbdClient) -> None:
+    """NBD_OPT_ABORT: the server acknowledges it and closes the connection."""
+    # NBD_OPT_ABORT ends the handshake of a client that only lists the exports (nbdinfo
+    # --list): it waits for the acknowledgement, then for the connection to be closed.
+    result = nbd_client.run('opt-abort')
+    assert result['reply'] == NBD_REP_ACK, \
+        f"NBD_OPT_ABORT got the reply {result['reply']:#x}, expected NBD_REP_ACK"
+    assert result['closed'], \
+        "the server didn't close the connection after NBD_OPT_ABORT"
+
+@pytest.mark.no_vm
+@pytest.mark.parametrize('image', ['qcow2'], indirect=True)
+@pytest.mark.parametrize('case', [
+    'bad-magic', 'unknown-option', 'starttls', 'structured-reply-with-payload', 'list-meta-context',
+    'option-length-4g', 'go-export-name-too-long', 'go-65535-info-requests', 'meta-export-name-too-long',
+    'meta-query-too-long', 'meta-query-count-too-large', 'meta-truncated',
+])
+def test_nbd_invalid_option(nbd_client: NbdClient, case: str) -> None:
+    """An invalid option gets an error reply or the connection closed, and the tapdisk keeps serving."""
+    # The handshake comes from a client not trusted yet: every length it gives must be checked
+    # against the option, or a bad one makes the server wait for data that never comes,
+    # allocate what was announced, or read past its buffer (bad NBD_OPT_SET_META_CONTEXT
+    # lengths crashed tapdisk). An error reply or a close are both fine, as long as the other
+    # users of the tapdisk don't notice.
+    result = nbd_client.run('option', case=case)
+    assert result['outcome'] in ('error', 'closed'), \
+        f"the invalid option {case} got the outcome {result}"
+    assert_nbd_server_alive(nbd_client, f"after the invalid option {case}")
+
+@pytest.mark.no_vm
+@pytest.mark.parametrize('image', ['qcow2'], indirect=True)
+@pytest.mark.parametrize('case', [
+    'bad-magic', 'unaligned-offset', 'unaligned-length', 'zero-length', 'past-the-end', 'across-the-end',
+    'offset-2-63', 'read-4g', 'flush', 'trim', 'cache', 'write-zeroes', 'unknown-command', 'unknown-flags',
+])
+def test_nbd_invalid_request(nbd_client: NbdClient, case: str) -> None:
+    """An invalid request gets an error reply or the connection closed, and the tapdisk keeps serving."""
+    # A request the server can't honour must not be served approximately: an unaligned one was
+    # rounded down, the wrong data read or written, and a short reply broke the stream. One out
+    # of the export or of the announced limits must not reach the image, and the VBD of the VM,
+    # served by the same tapdisk, must not notice.
+    result = nbd_client.run('request', case=case)
+    assert result['outcome'] in ('error', 'closed'), \
+        f"the invalid request {case} got the outcome {result}"
+    assert_nbd_server_alive(nbd_client, f"after the invalid request {case}")
+
+@pytest.mark.no_vm
+@pytest.mark.parametrize('image', ['qcow2'], indirect=True)
+@pytest.mark.parametrize('handshake', ['go', 'go-without-block-size', 'export-name'])
+def test_nbd_max_request_size(nbd_client: NbdClient, handshake: str) -> None:
+    """A read of the max block size is served, a larger one closes the connection, whatever the handshake."""
+    # a client that didn't ask for the block sizes may assume the default max of the protocol,
+    # 32 MiB: tapdisk only accepts 2 MiB anyway
+    result = nbd_client.run('read-size', handshake=handshake, length=BLOCK_SIZES[2])
+    assert result == {'outcome': 'read', 'length': BLOCK_SIZES[2]}, \
+        f"a read of the max block size got the outcome {result}"
+    result = nbd_client.run('read-size', handshake=handshake, length=BLOCK_SIZES[2] + 512)
+    assert result['outcome'] == 'closed', \
+        f"a read larger than the max block size got the outcome {result}"
