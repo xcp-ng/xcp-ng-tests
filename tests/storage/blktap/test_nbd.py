@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Generator
 if TYPE_CHECKING:
     from lib.common import Defer
     from lib.host import Host
+    from tests.storage.blktap import NbdClient
 
 # The NBD server of tapdisk, through its unix socket in dom0
 # (/var/run/blktap-control/nbd<pid>.<minor>), with a small NBD client run in dom0.
@@ -195,3 +196,88 @@ def test_close_with_nbd_reads_in_flight(
     tapctl.detach(pid, minor)
     wait_for_tapdisk_exit(host, pid)
     tapctl.free(minor)
+
+# The tests below use the NBD client of nbd_client.py, run in dom0.
+
+# the size of the images of the image fixture
+IMAGE_SIZE = 100 * MiB
+# the block sizes announced by tapdisk: min, preferred, max
+BLOCK_SIZES = [512, 4096, 2 * MiB]
+# fixed newstyle and no zeroes
+NBD_GLOBAL_FLAGS = 3
+
+@pytest.mark.no_vm
+@pytest.mark.parametrize('image', ['qcow2', 'vhd'], indirect=True)
+def test_nbd_handshake_go(nbd_client: NbdClient) -> None:
+    """The fixed newstyle handshake: NBD_OPT_LIST, NBD_OPT_INFO, NBD_OPT_GO, then a read."""
+    result = nbd_client.run('handshake', handshake='go')
+    assert result['gflags'] == NBD_GLOBAL_FLAGS, \
+        f"the greeting announces the flags {result['gflags']:#x}, expected {NBD_GLOBAL_FLAGS:#x}"
+    assert len(result['exports']) == 1, \
+        f"NBD_OPT_LIST lists {result['exports']}, expected one export"
+    assert result['info_size'] == result['size'] == IMAGE_SIZE, \
+        f"the export size is {result['info_size']} with NBD_OPT_INFO, {result['size']} with NBD_OPT_GO, " \
+        f"expected {IMAGE_SIZE}"
+    assert result['block_sizes'] == BLOCK_SIZES, \
+        f"the block sizes announced are {result['block_sizes']}, expected {BLOCK_SIZES}"
+    assert result['read_error'] == 0, \
+        f"a read after the handshake failed with error {result['read_error']}"
+
+@pytest.mark.no_vm
+@pytest.mark.parametrize('image', ['qcow2', 'vhd'], indirect=True)
+@pytest.mark.parametrize('handshake', ['export-name', 'export-name-zeroes'])
+def test_nbd_handshake_export_name(nbd_client: NbdClient, handshake: str) -> None:
+    """The handshake with NBD_OPT_EXPORT_NAME, with and without NBD_FLAG_C_NO_ZEROES, then a read."""
+    result = nbd_client.run('handshake', handshake=handshake)
+    assert result['size'] == IMAGE_SIZE, \
+        f"the export size is {result['size']}, expected {IMAGE_SIZE}"
+    assert result['read_error'] == 0, \
+        f"a read after the handshake failed with error {result['read_error']}"
+
+@pytest.mark.no_vm
+@pytest.mark.parametrize('image', ['qcow2', 'vhd'], indirect=True)
+def test_nbd_read_write(nbd_client: NbdClient) -> None:
+    """Writes of all the sizes up to the max block size, read back with simple and structured replies."""
+    result = nbd_client.run('rw')
+    assert result['written'] == 5, \
+        f"only {result['written']} writes of the 5 succeeded"
+    assert result['mismatches'] == [], \
+        f"the data read back differ from the data written: {result['mismatches']}"
+
+@pytest.mark.no_vm
+@pytest.mark.parametrize('image', ['qcow2', 'vhd'], indirect=True)
+def test_nbd_structured_read(nbd_client: NbdClient) -> None:
+    """Structured replies to reads: a last chunk with NBD_REPLY_FLAG_DONE, the data of simple replies."""
+    for read in nbd_client.run('structured-read')['reads']:
+        what = f"read of {read['length']}@{read['offset']}"
+        assert read['structured'] and read['error'] == 0, \
+            f"{what}: structured {read['structured']}, error {read['error']}"
+        assert read['done'], \
+            f"{what}: the last chunk doesn't have NBD_REPLY_FLAG_DONE"
+        assert read['same_data'], \
+            f"{what}: the data differ from a simple reply"
+
+@pytest.mark.no_vm
+@pytest.mark.parametrize('image', ['vhd'], indirect=True)
+def test_nbd_block_status(nbd_client: NbdClient) -> None:
+    """NBD_CMD_BLOCK_STATUS on base:allocation all over the export, and with NBD_CMD_FLAG_REQ_ONE."""
+    # only the VHD driver implements the block status
+    result = nbd_client.run('block-status')
+    assert 'failed' not in result, \
+        f"the block status failed: {result.get('failed')}"
+    assert result['covered'] == IMAGE_SIZE, \
+        f"the extents cover {result['covered']} bytes, expected {IMAGE_SIZE}"
+    assert result['req_one_extents'] == 1, \
+        f"{result['req_one_extents']} extents in the reply with NBD_CMD_FLAG_REQ_ONE, expected 1"
+
+@pytest.mark.no_vm
+@pytest.mark.parametrize('image', ['qcow2', 'vhd'], indirect=True)
+def test_nbd_split_request(nbd_client: NbdClient) -> None:
+    """A read header sent byte by byte, a write payload sent in pieces with pauses."""
+    result = nbd_client.run('split-request')
+    assert result['read'] == [77, 0], \
+        f"the read sent byte by byte got the reply (handle, error) {result['read']}"
+    assert result['write'] == [78, 0], \
+        f"the write sent in pieces got the reply (handle, error) {result['write']}"
+    assert result['same_data'], \
+        "the data read back differ from the write sent in pieces"

@@ -109,6 +109,11 @@ future-annotations = true
   "F401",  # F401 unused-import
   "F811",  # F811 redefined-while-unused
 ]
+# Run by the python 3.6 of dom0: the generics of typing are the only ones it supports.
+"tests/storage/blktap/nbd_client.py" = [
+  "FA100",  # future-rewritable-type-annotation
+  "UP006",  # non-pep585-annotation
+]
 
 [tool.ruff.lint.isort.sections]
 testing = ["pytest*"]

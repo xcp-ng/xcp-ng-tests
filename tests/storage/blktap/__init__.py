@@ -1,13 +1,20 @@
 from __future__ import annotations
 
+import json
+import os
+import shlex
+
 from lib.blktap import TapCtl
 from lib.common import MiB, wait_for
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from lib.host import Host
     from lib.vm import VM
+
+# the NBD client of the NBD tests, copied to dom0 and run there
+NBD_CLIENT_SCRIPT = os.path.join(os.path.dirname(__file__), 'nbd_client.py')
 
 def wait_for_guest_device(vm: VM, device: str, present: bool = True) -> None:
     """Wait for /dev/<device> to appear in the guest (or to disappear, if present is False)."""
@@ -53,3 +60,31 @@ def wait_for_tapdisk_exit(host: Host, pid: int) -> None:
     # the detach: the minors can only be freed once the tapdisk exited, after its last detach.
     wait_for(lambda: host.ssh_with_result(f'test -d /proc/{pid}').returncode != 0,
              f"Wait for tapdisk {pid} to exit after its last detach", timeout_secs=30)
+
+def nbd_client_result(output: str) -> dict[str, Any]:
+    """What the NBD client observed: the JSON object on its last output line."""
+    try:
+        return json.loads(output.splitlines()[-1])
+    except (IndexError, ValueError):
+        raise AssertionError(f"the NBD client failed:\n{output}") from None
+
+class NbdClient:
+    """The NBD client of nbd_client.py, run in dom0 on the NBD server of a tapdisk."""
+
+    def __init__(self, host: Host, script: str, pid: int, minor: int) -> None:
+        self.host = host
+        self.script = script
+        self.pid = pid
+        self.minor = minor
+        self.socket = f'/var/run/blktap-control/nbd{pid}.{minor}'
+
+    def _command(self, command: str, options: dict[str, str | int | float]) -> str:
+        args = ['python3', self.script, command,
+                '--socket', self.socket, '--pid', str(self.pid), '--minor', str(self.minor)]
+        for name, value in options.items():
+            args += [f"--{name.replace('_', '-')}", str(value)]
+        return shlex.join(args)
+
+    def run(self, command: str, **options: str | int | float) -> dict[str, Any]:
+        """Run a command of the client, return what it observed."""
+        return nbd_client_result(self.host.ssh(self._command(command, options)))
