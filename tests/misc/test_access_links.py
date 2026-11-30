@@ -72,7 +72,15 @@ TEST_URLS: dict[str, dict[str, int]] = {
 
 @pytest.mark.parametrize(
     "url,expected_returncode",
-    [(url, codes["curl"]) for url, codes in TEST_URLS.items() if "curl" in codes],
+    [
+        pytest.param(
+            url,
+            codes["curl"],
+            marks=pytest.mark.xfail_on_xcpng_9_0("TBD fix emudhra cert") if "emudhra" in url else (),
+        )
+        for url, codes in TEST_URLS.items()
+        if "curl" in codes
+    ],
 )
 def test_curl_url(host: Host, url: str, expected_returncode: int) -> None:
     """ Functional tests for curl package using sample URLs also try negative checks"""
@@ -87,7 +95,15 @@ def test_curl_url(host: Host, url: str, expected_returncode: int) -> None:
 
 @pytest.mark.parametrize(
     "url,expected_returncode",
-    [(url, codes["wget"]) for url, codes in TEST_URLS.items() if "wget" in codes],
+    [
+        pytest.param(
+            url,
+            codes["wget"],
+            marks=pytest.mark.xfail_on_xcpng_9_0("TBD fix emudhra cert") if "emudhra" in url else (),
+        )
+        for url, codes in TEST_URLS.items()
+        if "wget" in codes
+    ],
 )
 def test_wget_url(host: Host, url: str, expected_returncode: int) -> None:
     """ Functional tests for wget package using sample URLs also try negative checks"""

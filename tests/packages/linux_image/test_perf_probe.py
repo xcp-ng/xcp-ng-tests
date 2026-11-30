@@ -1,6 +1,8 @@
 # Requirements:
 # From --hosts parameter:
 # - host(A1): any xcp-ng host
+import pytest
+
 import re
 
 from lib.host import Host
@@ -15,6 +17,7 @@ def perf_probe(host: Host, probe: str) -> list[str]:
 
     return re.findall(r'RECORD_SAMPLE', samples)
 
+@pytest.mark.xfail_on_xcpng_9_0("TBD perf-xcpng requires libtraceevent and libunwind, missing from the repositories")
 def test_linux_image_perf_probe(host_with_perf: Host) -> None:
     # Probe that triggers very often:
     probe = 'xen_flush_tlb_one_user'
