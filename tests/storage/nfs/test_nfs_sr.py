@@ -11,6 +11,7 @@ from lib.vdi import VDI, ImageFormat
 from lib.vm import VM
 from tests.storage import (
     CoalesceOperation,
+    TempLargeDir,
     XVACompression,
     coalesce_integrity,
     full_vdi_write,
@@ -128,7 +129,7 @@ class TestNFSSR:
     @pytest.mark.usefixtures('vm_ref')
     @pytest.mark.parametrize('dispatch_nfs', ['vm_on_nfs_sr', 'vm_on_nfs4_sr'], indirect=True)
     @pytest.mark.parametrize("compression", ["none", "gzip", "zstd"])
-    def test_xva_export_import(self, dispatch_nfs: VM, compression: XVACompression, temp_large_dir: str,
+    def test_xva_export_import(self, dispatch_nfs: VM, compression: XVACompression, temp_large_dir: TempLargeDir,
                                interrupt_shield: InterruptShield, image_format: ImageFormat) -> None:
         if "NFS4" in dispatch_nfs.vdis[0].sr.get_name_label() and config.write_volume_cap(image_format) > 20 * GiB:
             pytest.skip("Skipping NFSv4 large VDI test (known performance issue)")
@@ -137,7 +138,7 @@ class TestNFSSR:
     @pytest.mark.small_vm
     @pytest.mark.usefixtures('vm_ref')
     @pytest.mark.parametrize('dispatch_nfs', ['vm_on_nfs_sr', 'vm_on_nfs4_sr'], indirect=True)
-    def test_xva_export_import_with_snapshot(self, dispatch_nfs: VM, temp_large_dir: str,
+    def test_xva_export_import_with_snapshot(self, dispatch_nfs: VM, temp_large_dir: TempLargeDir,
                                              interrupt_shield: InterruptShield, image_format: ImageFormat) -> None:
         if "NFS4" in dispatch_nfs.vdis[0].sr.get_name_label() and config.write_volume_cap(image_format) > 20 * GiB:
             pytest.skip("Skipping NFSv4 large VDI test (known performance issue)")
@@ -146,7 +147,7 @@ class TestNFSSR:
     @pytest.mark.small_vm
     @pytest.mark.parametrize('dispatch_nfs', ['nfs_sr', 'nfs4_sr'], indirect=True)
     def test_vdi_export_import(self, storage_test_vm: VM, dispatch_nfs: SR, image_format: ImageFormat,
-                               temp_large_dir: str, interrupt_shield: InterruptShield) -> None:
+                               temp_large_dir: TempLargeDir, interrupt_shield: InterruptShield) -> None:
         if "NFS4" in dispatch_nfs.get_name_label() and config.write_volume_cap(image_format) > 20 * GiB:
             pytest.skip("Skipping NFSv4 large VDI test (known performance issue)")
         vdi_export_import(storage_test_vm, dispatch_nfs, image_format, temp_large_dir, interrupt_shield)

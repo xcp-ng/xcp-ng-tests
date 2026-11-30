@@ -13,7 +13,7 @@ from lib.sr import SR
 from lib.vdi import VDI, ImageFormat
 from lib.vm import VM
 
-from typing import Literal
+from typing import Literal, NamedTuple
 
 def try_to_create_sr_with_missing_device(sr_type: str, label: str, host: Host) -> None:
     try:
@@ -228,7 +228,11 @@ def coalesce_integrity(vm: VM, vdi: VDI, vdi_op: CoalesceOperation, interrupt_sh
 
 XVACompression = Literal['none', 'gzip', 'zstd']
 
-def xva_export_import(source_vm: VM, compression: XVACompression, temp_large_dir: str,
+class TempLargeDir(NamedTuple):
+    host: Host
+    path: str
+
+def xva_export_import(source_vm: VM, compression: XVACompression, temp_large_dir: TempLargeDir,
                       interrupt_shield: InterruptShield, image_format: ImageFormat, *,
                       with_snapshot: bool = False) -> None:
     # clone the vm, so we can resize the disk without affecting the vm from the fixture
@@ -236,7 +240,6 @@ def xva_export_import(source_vm: VM, compression: XVACompression, temp_large_dir
         vm = source_vm.clone()
         defer(lambda: vm.destroy() if vm is not None else None)
 
-    host = vm.host
     sr = vm.vdis[0].sr
     # we can't shrink a volume
     volume_size = max(vm.vdis[0].get_virtual_size(), config.volume_size(image_format))
@@ -278,13 +281,13 @@ def xva_export_import(source_vm: VM, compression: XVACompression, temp_large_dir
 
     vm.shutdown(verify=True)
 
-    xva_path = f'{temp_large_dir}/{vm.uuid}.xva'
+    xva_path = f'{temp_large_dir.path}/{vm.uuid}.xva'
     with interrupt_shield() as defer:
-        defer(lambda: host.ssh(f'rm -f {xva_path}'))
-        vm.export(xva_path, compression)
+        defer(lambda: temp_large_dir.host.ssh(f'rm -f {xva_path}'))
+        vm.export(xva_path, compression, host=temp_large_dir.host)
     # check that the zero blocks are not part of the result. Most of the data is from the random stream, so
     # compression has little effect. We just take into account the system size
-    size_mb = int(vm.host.ssh(f'du -sm --apparent-size {xva_path}').split()[0])
+    size_mb = int(temp_large_dir.host.ssh(f'du -sm --apparent-size {xva_path}').split()[0])
     min_size = stream_size / MiB
     max_size = (stream_size + volume_size / 1000) * 1.1 / MiB + 200
     assert min_size < size_mb < max_size, (
@@ -296,7 +299,7 @@ def xva_export_import(source_vm: VM, compression: XVACompression, temp_large_dir
     vm = None
 
     with interrupt_shield() as defer:
-        imported_vm = host.import_vm(xva_path, sr.uuid)
+        imported_vm = temp_large_dir.host.import_vm(xva_path, sr.uuid)
         defer(lambda: imported_vm.destroy())
     assert imported_vm.vdis[0].get_virtual_size() == volume_size
 
@@ -306,7 +309,7 @@ def xva_export_import(source_vm: VM, compression: XVACompression, temp_large_dir
     randstream(imported_vm, f'validate --expected-checksum {checksum2} /root/data2')
     randstream(imported_vm, f'validate --expected-checksum {checksum3} /root/data3')
 
-def vdi_export_import(vm: VM, sr: SR, image_format: ImageFormat, temp_large_dir: str,
+def vdi_export_import(vm: VM, sr: SR, image_format: ImageFormat, temp_large_dir: TempLargeDir,
                       interrupt_shield: InterruptShield) -> None:
     with interrupt_shield() as defer:
         vdi_src: VDI | None = sr.create_vdi(image_format=image_format,
@@ -322,22 +325,22 @@ def vdi_export_import(vm: VM, sr: SR, image_format: ImageFormat, temp_large_dir:
     validate_partially_populated_device(vm, dev, spans)
     vm.disconnect_vdi(vdi_src)
 
-    image_path = f'{temp_large_dir}/{vdi_src.uuid}.{image_format}'
+    image_path = f'{temp_large_dir.path}/{vdi_src.uuid}.{image_format}'
     with interrupt_shield() as defer:
-        defer(lambda: vm.host.ssh(f'rm -f {image_path}'))
-        vm.host.xe('vdi-export', {'uuid': vdi_src.uuid, 'filename': image_path, 'format': image_format})
+        defer(lambda: temp_large_dir.host.ssh(f'rm -f {image_path}'))
+        temp_large_dir.host.xe('vdi-export', {'uuid': vdi_src.uuid, 'filename': image_path, 'format': image_format})
     vdi_src.destroy()
     vdi_src = None
 
     # check that the zero blocks are not part of the result
-    size_mb = int(vm.host.ssh(f'du -sm --apparent-size {image_path}').split()[0])
+    size_mb = int(temp_large_dir.host.ssh(f'du -sm --apparent-size {image_path}').split()[0])
     total_span_size_mib = sum(span.size for span in spans) // MiB
     assert total_span_size_mib < size_mb < total_span_size_mib * 1.1, f"unexpected image size: {size_mb}"
     with interrupt_shield() as defer:
         vdi_dest = sr.create_vdi(image_format=image_format, virtual_size=config.volume_size(image_format))
         defer(lambda: vdi_dest.destroy())
 
-    vm.host.xe('vdi-import', {'uuid': vdi_dest.uuid, 'filename': image_path, 'format': image_format})
+    temp_large_dir.host.xe('vdi-import', {'uuid': vdi_dest.uuid, 'filename': image_path, 'format': image_format})
     with interrupt_shield() as defer:
         vbd = vm.connect_vdi(vdi_dest)
         defer(lambda: vm.disconnect_vdi(vdi_dest))

@@ -8,7 +8,7 @@ from lib import config
 from lib.common import randid
 from lib.host import Host
 from lib.vm import VM
-from tests.storage import install_randstream
+from tests.storage import TempLargeDir, install_randstream
 
 from typing import Any, Generator
 
@@ -26,7 +26,7 @@ def storage_test_vm(running_unix_vm: VM) -> Generator[VM, None, None]:
     yield running_unix_vm
 
 @pytest.fixture()
-def temp_large_dir(host: Host) -> Generator[str, None, None]:
+def temp_large_dir(host: Host) -> Generator[TempLargeDir, None, None]:
     """Create a temporary directory on a large (NFS) disk on the primary host"""
     temp_id = randid()
     nfs_conf = config.sr_device_config("NFS_DEVICE_CONFIG")
@@ -39,7 +39,7 @@ def temp_large_dir(host: Host) -> Generator[str, None, None]:
             server = f'[{server}]'
         host.ssh(f'mount -t nfs {server}:{nfs_conf["serverpath"]} {mount_path}')
         host.ssh(f'mkdir {path}')
-        yield path
+        yield TempLargeDir(host, path)
         host.ssh(f'rm -rf {path}')
         host.ssh(f'umount {mount_path}')
         host.ssh(f'rmdir {mount_path}')
@@ -47,5 +47,5 @@ def temp_large_dir(host: Host) -> Generator[str, None, None]:
         logging.warning("No NFS configuration found, using /tmp")
         path = f'/tmp/temp_large_dir_{temp_id}'
         host.ssh(f'mkdir {path}')
-        yield path
+        yield TempLargeDir(host, path)
         host.ssh(f'rm -rf {path}')

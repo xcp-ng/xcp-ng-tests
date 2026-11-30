@@ -1,5 +1,6 @@
 from .storage import (
     CoalesceOperation,
+    TempLargeDir,
     XVACompression,
     coalesce_integrity,
     cold_migration_then_come_back,
