@@ -6,11 +6,9 @@ import warnings
 import requests
 import urllib3
 
-from data import HOSTS
+from lib import config
 from lib.common import wait_for
 from lib.host import Host
-
-from typing import TypedDict
 
 POWER_ON_TIMEOUT_SECS = 3 * 60
 # A powered-on host without SSH may just be rebooting after an HA fence.
@@ -19,27 +17,21 @@ POLL_DELAY_SECS = 10
 REQUEST_TIMEOUT_SECS = 30
 
 
-class PowerControl(TypedDict):
-    type: str
-    chassis: str
-    slot: int
-    user: str
-    password: str
-
-
 class Moonshot:
-    """Cartridge of an HPE Moonshot chassis, configured by HOSTS[..]['power_control'] in data.py."""
+    """Cartridge of an HPE Moonshot chassis, configured by hosts."<host>".power_control in the config."""
 
     def __init__(self, host_address: str):
-        config: PowerControl | None = HOSTS.get(host_address, {}).get('power_control')
-        if config is None or config['type'] != 'moonshot':
-            raise Exception(f'{host_address}: data.py needs HOSTS[..]["power_control"] with type "moonshot"')
-        self.base_url = f'https://{config["chassis"]}/rest/v1'
-        self.system_id = f'C{config["slot"]}N1'
+        host = config.hosts.get(host_address)
+        power_control = host.power_control if host else None
+        if power_control is None:
+            raise Exception(f'{host_address}: the config needs hosts."{host_address}".power_control '
+                            'with type "moonshot"')
+        self.base_url = f'https://{power_control.chassis}/rest/v1'
+        self.system_id = f'C{power_control.slot}N1'
         self.session = requests.Session()
         self.session.verify = False
         self.session.trust_env = False
-        self.session.auth = (config['user'], config['password'])
+        self.session.auth = (power_control.user, power_control.password)
 
     def _request(self, method: str, path: str, json: dict[str, str] | None = None) -> requests.Response:
         with warnings.catch_warnings():

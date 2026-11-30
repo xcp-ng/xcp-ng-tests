@@ -2,6 +2,7 @@ import pytest
 
 import logging
 
+from lib import config
 from lib.common import Defer, is_uuid, vm_image
 from lib.host import Host
 from lib.pool import Pool
@@ -24,8 +25,6 @@ def get_vm_url_or_uuid(vm_ref: str) -> str:
 
 
 def import_and_start_vm(pool: Pool, shared_sr: SR, vm_url_or_uuid: str, defer: Defer) -> VM:
-    from data import CACHE_IMPORTED_VM
-
     host = pool.master
     if is_uuid(vm_url_or_uuid):
         vm_orig = VM(vm_url_or_uuid, host)
@@ -33,16 +32,16 @@ def import_and_start_vm(pool: Pool, shared_sr: SR, vm_url_or_uuid: str, defer: D
         logging.info(">> Reuse VM %s (%s) on host %s" % (vm_url_or_uuid, name, host))
     else:
         assert vm_url_or_uuid.startswith("http")
-        vm_orig = host.import_vm(vm_url_or_uuid, shared_sr.uuid, use_cache=CACHE_IMPORTED_VM)
+        vm_orig = host.import_vm(vm_url_or_uuid, shared_sr.uuid, use_cache=config.vm.cache_imported)
 
-    if CACHE_IMPORTED_VM:
+    if config.vm.cache_imported:
         logging.info(">> Clone cached VM before running tests")
         vm = vm_orig.clone()
     else:
         vm = vm_orig
 
     def cleanup() -> None:
-        if CACHE_IMPORTED_VM or not is_uuid(vm_url_or_uuid):
+        if config.vm.cache_imported or not is_uuid(vm_url_or_uuid):
             logging.info("<< Destroy VM")
             vm.destroy(verify=True)
 
