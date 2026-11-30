@@ -52,9 +52,11 @@ class TestRing0Tests:
     def test_privcmd_restrict(self, host: Host) -> None:
         host.ssh("/usr/bin/privcmd-restrict_test")
 
+    @pytest.mark.xfail_on_xcpng_9_0("TBD /sys/kernel/debug/xst/ is missing")
     def test_xst_alloc_balloon(self, host: Host, interrupt_shield: InterruptShield) -> None:
         do_execute_xst(host, "alloc_balloon", interrupt_shield)
 
+    @pytest.mark.xfail_on_xcpng_9_0("TBD /sys/kernel/debug/xst/ is missing")
     def test_xst_big_module(self, host: Host, interrupt_shield: InterruptShield) -> None:
         do_execute_xst(host, "big_module", interrupt_shield)
 
@@ -66,6 +68,7 @@ class TestRing0Tests:
     def test_xst_evtchn_limit(self, host: Host, interrupt_shield: InterruptShield) -> None:
         do_execute_xst(host, "evtchn_limit", interrupt_shield)
 
+    @pytest.mark.xfail_on_xcpng_9_0("TBD /sys/kernel/debug/xst/ is missing")
     def test_xst_evtchn_stress(self, host: Host, interrupt_shield: InterruptShield) -> None:
         do_execute_xst(host, "evtchn_stress", interrupt_shield)
 
@@ -79,9 +82,11 @@ class TestRing0Tests:
             defer(lambda: host.ssh("modprobe -r xst_get_user_pages", check=False))
         host.ssh("/usr/bin/gup_test")
 
+    @pytest.mark.xfail_on_xcpng_9_0("TBD /sys/kernel/debug/xst/ is missing")
     def test_xst_grant_copy_perf(self, host: Host, interrupt_shield: InterruptShield) -> None:
         do_execute_xst(host, "grant_copy_perf", interrupt_shield, testname="gntcpy_perf")
 
+    @pytest.mark.xfail_on_xcpng_9_0("TBD /sys/kernel/debug/xst/ is missing")
     @pytest.mark.small_vm
     def test_xst_ioemu_msi(self, host: Host, running_unix_vm: VM, interrupt_shield: InterruptShield) -> None:
         # TODO: validate MSI reception in guest
@@ -144,12 +149,15 @@ class TestRing0Tests:
         host.ssh("echo scan > /sys/kernel/debug/kmemleak")
         host.ssh("grep -q unreferenced /sys/kernel/debug/kmemleak")
 
+    @pytest.mark.xfail_on_xcpng_9_0("TBD /sys/kernel/debug/xst/ is missing")
     def test_xst_pte_set_clear_flags(self, host: Host, interrupt_shield: InterruptShield) -> None:
         do_execute_xst(host, "pte_set_clear_flags", interrupt_shield)
 
+    @pytest.mark.xfail_on_xcpng_9_0("TBD /sys/kernel/debug/xst/ is missing")
     def test_xst_ptwr_xchg(self, host: Host, interrupt_shield: InterruptShield) -> None:
         do_execute_xst(host, "ptwr_xchg", interrupt_shield)
 
+    @pytest.mark.xfail_on_xcpng_9_0("TBD /sys/kernel/debug/xst/ is missing")
     def test_xst_set_memory_uc(self, host: Host, interrupt_shield: InterruptShield) -> None:
         do_execute_xst(host, "set_memory_uc", interrupt_shield)
 

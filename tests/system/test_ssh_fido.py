@@ -32,6 +32,7 @@ def _accepted_pubkey_algorithms(host: Host) -> list[str]:
             return line.split(" ", 1)[1].split(",")
     pytest.fail("pubkeyacceptedalgorithms not found in sshd -T output")
 
+@pytest.mark.xfail_on_xcpng_9_0("TBD openssh config not decided yet")
 def test_fido_enabled_by_dropin(host: Host, interrupt_shield: InterruptShield) -> None:
     skip_if_package_older_than(host, "openssh", "9.9")
     dropin = "/etc/ssh/sshd_config.d/99-xcp-ng-tests-fido.conf"
