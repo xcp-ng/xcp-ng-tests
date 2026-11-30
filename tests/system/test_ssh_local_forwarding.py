@@ -83,6 +83,7 @@ def test_local_forwarding_to_host_loopback(host: Host, interrupt_shield: Interru
         banner = s.recv(256)
     assert banner.startswith(b'SSH-2.0-OpenSSH_'), f"unexpected data through the tunnel: {banner!r}"
 
+@pytest.mark.xfail_on_xcpng_9_0("TBD openssh config not decided yet")
 def test_local_forwarding_to_other_address_refused(host: Host, interrupt_shield: InterruptShield) -> None:
     skip_if_package_older_than(host, "openssh", "9.9")
     # sshd listens on the host management address too, but PermitOpen only allows
@@ -91,6 +92,7 @@ def test_local_forwarding_to_other_address_refused(host: Host, interrupt_shield:
     _open_local_forward(host, interrupt_shield, local_port, f'{wrap_ip(host.hostname_or_ip)}:22')
     _assert_tunnel_refused(local_port, f"forwarding to {host.hostname_or_ip}:22")
 
+@pytest.mark.xfail_on_xcpng_9_0("TBD openssh config not decided yet")
 def test_stdio_forwarding_to_other_address_refused(host: Host) -> None:
     skip_if_package_older_than(host, "openssh", "9.9")
     # ssh -W, which ssh -J relies on to use the host as a jump host, goes through
@@ -101,6 +103,7 @@ def test_stdio_forwarding_to_other_address_refused(host: Host) -> None:
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=TUNNEL_TIMEOUT)
     assert res.returncode != 0, f"ssh -W {target} should be refused, got: {res.stdout!r}"
 
+@pytest.mark.xfail_on_xcpng_9_0("TBD openssh config not decided yet")
 def test_remote_forwarding_refused(host: Host) -> None:
     skip_if_package_older_than(host, "openssh", "9.9")
     # remote forwardings are requested before the session starts, so the refusal
@@ -110,6 +113,7 @@ def test_remote_forwarding_refused(host: Host) -> None:
     with pytest.raises(SSHCommandFailed):
         ssh(host.hostname_or_ip, 'true', options=options, multiplexing=False)
 
+@pytest.mark.xfail_on_xcpng_9_0("TBD openssh config not decided yet")
 def test_unix_socket_forwarding_refused(host: Host, interrupt_shield: InterruptShield) -> None:
     skip_if_package_older_than(host, "openssh", "9.9")
     local_port = _free_local_port()
