@@ -342,6 +342,8 @@ class VM(BaseVM):
             try:
                 self.host.xe("vbd-plug", {"uuid": vbd_uuid})
             except commands.SSHCommandFailed:
+                # A failed plug can leave the VBD marked as attached: unplug it before destroying it
+                self.host.xe("vbd-unplug", {"uuid": vbd_uuid}, check=False)
                 self.host.xe("vbd-destroy", {"uuid": vbd_uuid})
                 raise
 
