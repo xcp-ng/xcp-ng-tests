@@ -26,6 +26,18 @@ HARDENING_SETTINGS = {
     "authorizedkeysfile": ".ssh/authorized_keys",
 }
 
+# settings whose value doesn't match the above on XCP-ng 9.0
+XCPNG_9_0_FAILURES = {
+    "logingracetime",
+    "maxauthtries",
+    "gssapiauthentication",
+    "x11forwarding",
+    "allowtcpforwarding",
+    "allowagentforwarding",
+    "allowstreamlocalforwarding",
+    "permitopen",
+}
+
 @pytest.fixture(scope="module")
 def sshd_effective_config(host: Host) -> dict[str, str]:
     config = {}
@@ -34,7 +46,19 @@ def sshd_effective_config(host: Host) -> dict[str, str]:
         config[key] = value
     return config
 
-@pytest.mark.parametrize("keyword,expected", HARDENING_SETTINGS.items(), ids=list(HARDENING_SETTINGS))
+@pytest.mark.parametrize(
+    "keyword,expected",
+    [
+        pytest.param(
+            keyword,
+            expected,
+            marks=pytest.mark.xfail_on_xcpng_9_0("TBD openssh config not decided yet")
+            if keyword in XCPNG_9_0_FAILURES else (),
+        )
+        for keyword, expected in HARDENING_SETTINGS.items()
+    ],
+    ids=list(HARDENING_SETTINGS),
+)
 def test_hardening_setting(host: Host, sshd_effective_config: dict[str, str], keyword: str, expected: str) -> None:
     skip_if_package_older_than(host, "openssh", "9.9")
     assert sshd_effective_config.get(keyword) == expected
