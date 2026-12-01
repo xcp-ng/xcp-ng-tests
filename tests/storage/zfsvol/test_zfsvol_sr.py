@@ -13,6 +13,7 @@ from lib.vdi import VDI, ImageFormat
 from lib.vm import VM
 from tests.storage import (
     CoalesceOperation,
+    TempLargeDir,
     XVACompression,
     coalesce_integrity,
     full_vdi_write,
@@ -79,7 +80,7 @@ class TestZfsvolVm:
     @pytest.mark.xfail # Failing on Exception "Only snapshots can be cloned!"
     @pytest.mark.small_vm
     @pytest.mark.parametrize("compression", ["none", "gzip", "zstd"])
-    def test_xva_export_import(self, vm_on_zfsvol_sr: VM, compression: XVACompression, temp_large_dir: str,
+    def test_xva_export_import(self, vm_on_zfsvol_sr: VM, compression: XVACompression, temp_large_dir: TempLargeDir,
                                interrupt_shield: InterruptShield, image_format: ImageFormat) -> None:
         if config.write_volume_cap(image_format) > 20 * GiB:
             pytest.skip("Skipping large VDI test (known performance issue)")
@@ -87,15 +88,15 @@ class TestZfsvolVm:
 
     @pytest.mark.xfail # Failing on Exception "Only snapshots can be cloned!"
     @pytest.mark.small_vm
-    def test_xva_export_import_with_snapshot(self, vm_on_zfsvol_sr: VM, temp_large_dir: str,
+    def test_xva_export_import_with_snapshot(self, vm_on_zfsvol_sr: VM, temp_large_dir: TempLargeDir,
                                              interrupt_shield: InterruptShield, image_format: ImageFormat) -> None:
         if config.write_volume_cap(image_format) > 20 * GiB:
             pytest.skip("Skipping large VDI test (known performance issue)")
         xva_export_import(vm_on_zfsvol_sr, 'zstd', temp_large_dir, interrupt_shield, image_format, with_snapshot=True)
 
     @pytest.mark.small_vm
-    def test_vdi_export_import(self, storage_test_vm: VM, zfsvol_sr: SR, image_format: ImageFormat, temp_large_dir: str,
-                               interrupt_shield: InterruptShield) -> None:
+    def test_vdi_export_import(self, storage_test_vm: VM, zfsvol_sr: SR, image_format: ImageFormat,
+                               temp_large_dir: TempLargeDir, interrupt_shield: InterruptShield) -> None:
         if image_format == 'qcow2' and config.volume_size(image_format) > 20 * GiB:
             pytest.skip("Skipping large VDI test (known performance issue)")
         vm = storage_test_vm

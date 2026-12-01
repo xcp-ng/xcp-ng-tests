@@ -13,6 +13,7 @@ from lib.vdi import VDI, ImageFormat
 from lib.vm import VM
 from tests.storage import (
     CoalesceOperation,
+    TempLargeDir,
     XVACompression,
     coalesce_integrity,
     full_vdi_write,
@@ -82,18 +83,18 @@ class TestZFSSR:
 
     @pytest.mark.small_vm
     @pytest.mark.parametrize("compression", ["none", "gzip", "zstd"])
-    def test_xva_export_import(self, vm_on_zfs_sr: VM, compression: XVACompression, temp_large_dir: str,
+    def test_xva_export_import(self, vm_on_zfs_sr: VM, compression: XVACompression, temp_large_dir: TempLargeDir,
                                interrupt_shield: InterruptShield, image_format: ImageFormat) -> None:
         xva_export_import(vm_on_zfs_sr, compression, temp_large_dir, interrupt_shield, image_format)
 
     @pytest.mark.small_vm
-    def test_xva_export_import_with_snapshot(self, vm_on_zfs_sr: VM, temp_large_dir: str,
+    def test_xva_export_import_with_snapshot(self, vm_on_zfs_sr: VM, temp_large_dir: TempLargeDir,
                                              interrupt_shield: InterruptShield, image_format: ImageFormat) -> None:
         xva_export_import(vm_on_zfs_sr, 'zstd', temp_large_dir, interrupt_shield, image_format, with_snapshot=True)
 
     @pytest.mark.small_vm
-    def test_vdi_export_import(self, storage_test_vm: VM, zfs_sr: SR, image_format: ImageFormat, temp_large_dir: str,
-                               interrupt_shield: InterruptShield) -> None:
+    def test_vdi_export_import(self, storage_test_vm: VM, zfs_sr: SR, image_format: ImageFormat,
+                               temp_large_dir: TempLargeDir, interrupt_shield: InterruptShield) -> None:
         vdi_export_import(storage_test_vm, zfs_sr, image_format, temp_large_dir, interrupt_shield)
 
     @pytest.mark.small_vm

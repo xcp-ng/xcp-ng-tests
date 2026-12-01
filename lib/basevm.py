@@ -100,11 +100,14 @@ class BaseVM:
         assert sr.attached_to_host(self.host)
         return sr
 
-    def export(self, filepath: str, compress: str = 'none', use_cache: bool = False) -> None:
-        logging.info("Export VM %s to %s with compress=%s" % (self.uuid, filepath, compress))
+    def export(self, filepath: str, compress: str = 'none', use_cache: bool = False,
+               host: Host | None = None) -> None:
+        """Export the VM to `filepath`, written on `host` (default: self.host)."""
+        host = host or self.host
+        logging.info("Export VM %s to %s on %s with compress=%s", self.uuid, filepath, host.hostname_or_ip, compress)
         params: XeParams = {
             'uuid': self.uuid,
             'compress': compress,
             'filename': filepath
         }
-        self.host.xe('vm-export', params)
+        host.xe('vm-export', params)
