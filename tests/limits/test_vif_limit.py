@@ -104,4 +104,4 @@ class TestVIFLimit:
                 vif.destroy()
             host.ssh('killall iperf3 || true')
             # Restore firewall
-            host.ssh('iptables -D INPUT 1')
+            host.ssh(f'iptables -D INPUT -p tcp --match multiport --dports 5100:{5100+VIF_LIMIT-1} -j ACCEPT || true')
