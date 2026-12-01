@@ -86,27 +86,46 @@ def connect(path: str, timeout: float) -> socket.socket:
     s.connect(path)
     return s
 
-def connect_fdpass(path: str, timeout: float) -> socket.socket:
-    """Pass one end of a socketpair to a tapdisk fd receiver, as xapi-nbd does."""
+def pass_socket(path: str, timeout: float, nonblock: bool) -> Tuple[socket.socket, socket.socket]:
+    """
+    Pass one end of a socketpair to a tapdisk fd receiver, as xapi-nbd does: with O_NONBLOCK on
+    the passed end if nonblock, as xapi-nbd (Lwt) does. Return our end and the connection to the
+    fd receiver.
+    """
     ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
     receiver = connect(path, timeout)
     try:
+        theirs.setblocking(not nonblock)
         receiver.sendmsg([b'xcp-ng-tests\0'],
                          [(socket.SOL_SOCKET, socket.SCM_RIGHTS, struct.pack('i', theirs.fileno()))])
-        # the fd receiver closes the connection once it got the fd
-        receiver.recv(1)
-    finally:
+    except BaseException:
         receiver.close()
-    theirs.close()
+        ours.close()
+        raise
+    finally:
+        theirs.close()
     ours.settimeout(timeout)
-    return ours
+    return ours, receiver
 
 class Nbd:
     """A newstyle NBD connection, with low level helpers to break the protocol."""
 
-    def __init__(self, path: str, timeout: float = TIMEOUT, fdpass: bool = False) -> None:
+    def __init__(self, path: str, timeout: float = TIMEOUT, fdpass: bool = False, nonblock: bool = False,
+                 keep_receiver: bool = False) -> None:
         self.timeout = timeout
-        self.s = connect_fdpass(path, timeout) if fdpass else connect(path, timeout)
+        self.receiver = None  # fdpass and keep_receiver: the connection to the fd receiver
+        if fdpass:
+            self.s, receiver = pass_socket(path, timeout, nonblock)
+            if keep_receiver:
+                self.receiver = receiver
+            else:
+                # the fd receiver closes the connection once it got the fd
+                try:
+                    receiver.recv(1)
+                finally:
+                    receiver.close()
+        else:
+            self.s = connect(path, timeout)
         self.size = 0
         self.gflags = 0
         self.no_zeroes = False
@@ -227,6 +246,11 @@ class Nbd:
         self.size, _ = struct.unpack('>QH', self.recv(10))
         if not self.no_zeroes:
             self.recv(124)
+
+    def export_name_reply(self) -> None:
+        """The reply to NBD_OPT_EXPORT_NAME, sent as soon as the server has the socket (no negotiation)."""
+        self.size, _ = struct.unpack('>QH', self.recv(10))
+        self.recv(124)
 
     def handshake(self, structured: bool = False, meta: bool = False, go: bool = True) -> None:
         self.greeting()
@@ -658,13 +682,8 @@ def cmd_stall(args: argparse.Namespace) -> Dict[str, Any]:
         result['same_data'] = c.read(0, len(data)).data == data
     return result
 
-def cmd_slow_reader(args: argparse.Namespace) -> Dict[str, Any]:
+def slow_reader(c: Nbd, length: int, hold: float) -> Dict[str, Any]:
     """Keep 16 MiB of reads in flight without reading the replies for hold seconds, then read them."""
-    c = Nbd(args.socket)
-    # a small receive buffer: the send buffer of the server fills up quickly
-    c.s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
-    c.handshake()
-    length = args.length
     handles = []
     # without blocking: the server stops reading a client whose requests are all in use, then
     # our own send buffer fills up
@@ -683,7 +702,7 @@ def cmd_slow_reader(args: argparse.Namespace) -> Dict[str, Any]:
         handles.append(c.next_handle)
         c.next_handle += 1
     c.s.settimeout(c.timeout)
-    time.sleep(args.hold)
+    time.sleep(hold)
     replies = []
     try:
         for _ in handles:
@@ -692,6 +711,13 @@ def cmd_slow_reader(args: argparse.Namespace) -> Dict[str, Any]:
         return {'sent': len(handles), 'replies': len(replies), 'failure': repr(e)}
     c.disconnect()
     return {'sent': len(handles), 'replies': len(replies), 'same_handles': sorted(replies) == handles}
+
+def cmd_slow_reader(args: argparse.Namespace) -> Dict[str, Any]:
+    c = Nbd(args.socket)
+    # a small receive buffer: the send buffer of the server fills up quickly
+    c.s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+    c.handshake()
+    return slow_reader(c, args.length, args.hold)
 
 def cmd_slow_consumer(args: argparse.Namespace) -> Dict[str, Any]:
     """Pipelined reads whose replies are received slowly, in 16 KiB pieces: they must arrive whole."""
@@ -801,6 +827,41 @@ def cmd_oldstyle(args: argparse.Namespace) -> Dict[str, Any]:
     c.close()
     return result
 
+# --- the server without negotiation (xapi-nbd negotiates itself) ---
+
+def no_negotiation_client(args: argparse.Namespace) -> Nbd:
+    """Pass a socket to the fd receiver of the server without negotiation, get the export reply."""
+    c = Nbd(args.fdpass, fdpass=True, nonblock=bool(args.nonblock), keep_receiver=True)
+    c.export_name_reply()
+    return c
+
+def receiver_closed(c: Nbd, wait: float) -> bool:
+    """The connection to the fd receiver is closed by the server within wait seconds."""
+    assert c.receiver is not None
+    c.receiver.settimeout(wait)
+    try:
+        return c.receiver.recv(1) == b''
+    except socket.timeout:
+        return False
+    except OSError:
+        return True
+
+def cmd_no_negotiation(args: argparse.Namespace) -> Dict[str, Any]:
+    """
+    The server without negotiation: the export reply comes at once, a read is served, and the
+    connection to the fd receiver stays open until the end of the session.
+    """
+    c = no_negotiation_client(args)
+    result: Dict[str, Any] = {'size': c.size, 'read_error': c.read(0, 4096).error}
+    result['receiver_open'] = not receiver_closed(c, 1)
+    c.close()
+    result['receiver_closed'] = receiver_closed(c, 10)
+    return result
+
+def cmd_no_negotiation_slow_reader(args: argparse.Namespace) -> Dict[str, Any]:
+    """The slow-reader client on the server without negotiation."""
+    return slow_reader(no_negotiation_client(args), args.length, args.hold)
+
 COMMANDS = {
     'handshake': cmd_handshake,
     'rw': cmd_rw,
@@ -814,6 +875,8 @@ COMMANDS = {
     'read-size': cmd_read_size,
     'close-in-flight': cmd_close_in_flight,
     'oldstyle': cmd_oldstyle,
+    'no-negotiation': cmd_no_negotiation,
+    'no-negotiation-slow-reader': cmd_no_negotiation_slow_reader,
     'probe': cmd_probe,
     'stall': cmd_stall,
     'slow-reader': cmd_slow_reader,
@@ -827,6 +890,7 @@ def main() -> None:
     parser.add_argument('command', choices=sorted(COMMANDS))
     parser.add_argument('--socket', help="unix socket of the NBD server")
     parser.add_argument('--fdpass', help="fd receiver of the NBD server")
+    parser.add_argument('--nonblock', type=int, default=0, help="fdpass: pass an O_NONBLOCK socket (1)")
     parser.add_argument('--pid', type=int, help="pid of the tapdisk")
     parser.add_argument('--minor', type=int, help="minor of the tapdisk")
     parser.add_argument('--handshake', default='go')

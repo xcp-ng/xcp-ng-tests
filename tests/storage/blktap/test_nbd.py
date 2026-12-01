@@ -524,6 +524,50 @@ def test_nbd_pause_no_free_request(nbd_client: NbdClient) -> None:
     assert result['replies'] == result['sent'], \
         f"the client got {result['replies']} replies of {result['sent']} after the pause"
 
+def no_negotiation_receiver(host: Host, nbd_client: NbdClient) -> str:
+    """The fd receiver of the NBD server without negotiation of the tapdisk, if it has one."""
+    fd_receiver = f'/var/run/blktap-control/nbdserver-new-nohk{nbd_client.pid}.{nbd_client.minor}'
+    if host.ssh_with_result(f'test -S {fd_receiver}').returncode != 0:
+        pytest.skip("this tapdisk has no NBD server without negotiation")
+    return fd_receiver
+
+# xapi-nbd (Lwt) passes its socket with O_NONBLOCK set: the tapdisk must work the same either way
+@pytest.mark.parametrize('nonblock', [False, True], ids=['blocking_fd', 'nonblocking_fd'])
+@pytest.mark.no_vm
+@pytest.mark.parametrize('image', ['qcow2'], indirect=True)
+def test_nbd_no_negotiation(host: Host, nbd_client: NbdClient, nonblock: bool) -> None:
+    """The NBD server without negotiation, through its fd receiver: served at once, until the end of the session."""
+    # xapi-nbd negotiates with the client itself, then hands the socket over to this server:
+    # the reply to the export name must come without waiting for any option. The connection to
+    # the fd receiver is how xapi-nbd knows that the session is over: it must stay open until
+    # then, and be closed at the end.
+    fd_receiver = no_negotiation_receiver(host, nbd_client)
+    result = nbd_client.run('no-negotiation', fdpass=fd_receiver, nonblock=int(nonblock))
+    assert result['size'] == IMAGE_SIZE, \
+        f"the export size is {result['size']}, expected {IMAGE_SIZE}"
+    assert result['read_error'] == 0, \
+        f"a read of the session failed with error {result['read_error']}"
+    assert result['receiver_open'], \
+        "the connection to the fd receiver was closed before the end of the session"
+    assert result['receiver_closed'], \
+        "the connection to the fd receiver stayed open after the end of the session"
+
+@pytest.mark.parametrize('nonblock', [False, True], ids=['blocking_fd', 'nonblocking_fd'])
+@pytest.mark.no_vm
+@pytest.mark.parametrize('image', ['qcow2'], indirect=True)
+@pytest.mark.parametrize('length', [4096, 2 * MiB], ids=['4k', '2m'])
+def test_nbd_no_negotiation_slow_reader(host: Host, nbd_client: NbdClient, nonblock: bool, length: int) -> None:
+    """A client of the server without negotiation not reading its replies doesn't block or spin the tapdisk."""
+    # tapdisk used to need a blocking socket: with one passed with O_NONBLOCK, a client not reading
+    # its replies made it spin on EAGAIN
+    fd_receiver = no_negotiation_receiver(host, nbd_client)
+    reader = nbd_client.start('no-negotiation-slow-reader', fdpass=fd_receiver, nonblock=int(nonblock),
+                              length=length, hold=HOLD_SECS)
+    assert_responsive(nbd_client.run('probe', secs=PROBE_SECS), "while a client doesn't read its replies")
+    result = reader.wait()
+    assert result['replies'] == result['sent'] and result['same_handles'], \
+        f"the client that didn't read its replies got {result}"
+
 @pytest.mark.no_vm
 @pytest.mark.parametrize('image', ['qcow2'], indirect=True)
 def test_nbd_oldstyle(nbd_client: NbdClient) -> None:
