@@ -17,7 +17,7 @@ from lib.vlan import VLAN
 from lib.vm import VM
 from lib.xo import xo_cli, xo_plugins
 
-from typing import Generator, Literal
+from typing import Generator, Literal, TypeAlias
 
 @pytest.fixture(scope='package')
 def host_no_sdn_controller(host: Host) -> Generator[Host, None, None]:
@@ -211,45 +211,77 @@ def tunnel_protocol(request: pytest.FixtureRequest) -> str:
 def tunnel_encryption(request: pytest.FixtureRequest) -> bool:
     return request.param
 
+
+# TODO python > 3.12: type T = dict[str, Literal[True]]
+IpsecServices: TypeAlias = dict[str, Literal[True]]
+
+def start_ipsec_services(host: Host) -> IpsecServices:
+    logging.info(f"Starting ipsec services on {host.name()}")
+    # check system requirements
+    services: IpsecServices = {}
+    if not host.is_package_installed("openvswitch-ipsec"):
+        services["installed-openvswitch-ipsec"] = True
+        host.yum_install(["openvswitch-ipsec"])
+    if not host.service_started("ipsec"):
+        services["service-ipsec"] = True
+        host.ssh("systemctl start ipsec")
+    if not host.service_started("openvswitch-ipsec"):
+        services["service-openvswitch-ipsec"] = True
+        host.ssh("systemctl start openvswitch-ipsec")
+    return services
+
+def stop_ipsec_services(host: Host, services: IpsecServices) -> None:
+    logging.info(f"Stopping ipsec services on {host.name()}")
+    # remove installed dependencies
+    if "service-openvswitch-ipsec" in services:
+        host.ssh("systemctl stop openvswitch-ipsec")
+    if "service-ipsec" in services:
+        host.ssh("systemctl stop ipsec")
+    if "installed-openvswitch-ipsec" in services:
+        host.yum_remove(["openvswitch-ipsec"])
+
 @pytest.fixture
 def tunnel(
     hosts_with_xo: list[Host],
     tunnel_protocol: str, tunnel_encryption: bool,
 ) -> Generator[Tunnel, None, None]:
-    host = hosts_with_xo[0]
+    """
+    Establish tunnels between two hosts of the same pool
+    """
+    host1 = hosts_with_xo[0]
+    host2 = host1.pool.first_host_that_isnt(host1)
+    assert host2 is not None, "A second host in the pool is required for tunneling"
 
-    # check system requirements
-    prepare: dict[str, Literal[True]] = {}
-    if not host.is_package_installed("openvswitch-ipsec"):
-        prepare["installed-openvswitch-ipsec"] = True
-        host.yum_install(["openvswitch-ipsec"])
-    if not host.service_started("ipsec"):
-        prepare["service-ipsec"] = True
-        host.ssh("systemctl start ipsec")
-    if not host.service_started("openvswitch-ipsec"):
-        prepare["service-openvswitch-ipsec"] = True
-        host.ssh("systemctl start openvswitch-ipsec")
+    host1_services = start_ipsec_services(host1)
+    host2_services = start_ipsec_services(host2)
 
     # create a tunnel over the management PIF
-    tunnel_device = host.management_pif().device()
+    tunnel_device = host1.management_pif().device()
 
-    logging.info(f"tunnel: resolve PIF on {host.hostname_or_ip} using \
-        {[(pif.network_uuid(), pif.device()) for pif in host.pifs()]}")
+    logging.info(f"tunnel: resolve PIF on {host1.hostname_or_ip} using \
+        {[(pif.network_uuid(), pif.device()) for pif in host1.pifs()]}")
 
     # we could have several pifs on one device (due to VLANs for example)
-    pifs = [pif for pif in host.pifs(device=tunnel_device) if pif.ip_configuration_mode() != "None"]
-    if len(pifs) == 0:
+    host1_pifs = [pif for pif in host1.pifs(device=tunnel_device) if pif.ip_configuration_mode() != "None"]
+    if len(host1_pifs) == 0:
         pytest.fail(f"'tunnel' fixture requires tunnel_device={tunnel_device} to have configured IP")
-
     # use the first usable pif
-    pif = pifs[0]
+    host1_pif = host1_pifs[0]
 
-    existing_tunnels = [t.uuid for t in host.tunnels()]
+    # we could have several pifs on one device (due to VLANs for example)
+    host2_pifs = [pif for pif in host2.pifs(device=tunnel_device) if pif.ip_configuration_mode() != "None"]
+    if len(host2_pifs) == 0:
+        pytest.fail(f"'tunnel' fixture requires tunnel_device={tunnel_device} to have configured IP")
+    # use the first usable pif
+    host2_pif = host2_pifs[0]
+
+    existing_tunnels = [t.uuid for t in host1.tunnels()]
     logging.info(f"tunnel: existing tunnels: {existing_tunnels}")
 
+    logging.info(f"Create tunnel for PIFs: {host1_pif.uuid} {host2_pif.uuid}")
     xo_cli('sdnController.createPrivateNetwork', {
-        'poolIds': f"json:[\"{host.pool.uuid}\"]",
-        'pifIds': f"json:[\"{pif.uuid}\"]",
+        'poolIds': f"json:[\"{host1.pool.uuid}\"]",
+        'pifIds': f"json:[\"{host1_pif.uuid}\", \"{host2_pif.uuid}\"]",
         'name': 'test-tunnel',
         'description': 'tunnel for test',
         'encapsulation': tunnel_protocol,
@@ -258,17 +290,17 @@ def tunnel(
 
     # sdnController.createPrivateNetwork might have created several Tunnel (one per host)
     # so get all created Tunnel
-    created_tunnels = list(set([t.uuid for t in host.tunnels()]) - set(existing_tunnels))
+    created_tunnels = list(set([t.uuid for t in host1.tunnels()]) - set(existing_tunnels))
     logging.info(f"tunnel: created tunnels: {created_tunnels}")
 
     # yield only the first tunnel
-    yield Tunnel(host, created_tunnels[0])
+    yield Tunnel(host1, created_tunnels[0])
 
     # teardown created_tunnels (and associated networks)
     network_uuids: set[str] = set()
 
     for tunnel_uuid in created_tunnels:
-        tunnel = Tunnel(host, tunnel_uuid)
+        tunnel = Tunnel(host1, tunnel_uuid)
 
         # get network linked to the tunnel
         network_uuids.add(tunnel.access_pif().network_uuid())
@@ -278,15 +310,12 @@ def tunnel(
 
     # destroy networks associated to destroyed tunnels
     for network_uuid in network_uuids:
-        Network(host, network_uuid).destroy()
+        Network(host1, network_uuid).destroy()
 
     # remove installed dependencies
-    if "service-openvswitch-ipsec" in prepare:
-        host.ssh("systemctl stop openvswitch-ipsec")
-    if "service-ipsec" in prepare:
-        host.ssh("systemctl stop ipsec")
-    if "installed-openvswitch-ipsec" in prepare:
-        host.yum_remove(["openvswitch-ipsec"])
+    stop_ipsec_services(host1, host1_services)
+    stop_ipsec_services(host2, host2_services)
+
 
 # ---- VLAN ----
 @pytest.fixture
