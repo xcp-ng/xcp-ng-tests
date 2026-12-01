@@ -23,6 +23,7 @@ VCPUS = 8
 @pytest.mark.debian_uefi_vm
 @pytest.mark.usefixtures("unix_vm")
 class TestVIFLimit:
+    @pytest.mark.xfail_on_xcpng_9_0("TBD package iperf3 is missing")
     @pytest.mark.parametrize('vm_with_vcpu_count', [VCPUS], indirect=True)
     def test_vif_limit(self, host_with_saved_yum_state: Host, vm_with_vcpu_count: VM) -> None:
         host = host_with_saved_yum_state
