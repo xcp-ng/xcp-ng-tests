@@ -10,6 +10,7 @@ from lib.vdi import ImageFormat
 # - one XCP-ng host >= 8.2
 # - a valid lvmoiscsi config
 
+@pytest.mark.xfail_on_xcpng_9_0("TBD multipath maps are not named by SCSI id")
 class TestLVMOISCSISRCreateDestroy:
     """
     Tests that do not use fixtures that setup the SR or import VMs,

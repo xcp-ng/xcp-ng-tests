@@ -17,6 +17,7 @@ from tests.storage import cold_migration_then_come_back, live_storage_migration_
 @pytest.mark.big_vm # and ideally with a big VM to test it scales
 @pytest.mark.thick_provisioned
 class Test:
+    @pytest.mark.xfail_on_xcpng_9_0("TBD multipath maps are not named by SCSI id")
     def test_live_intrapool_shared_migration(self, host: Host, hostA2: Host, vm_on_lvmoiscsi_sr: VM,
                                              image_format: ImageFormat) -> None:
         sr = vm_on_lvmoiscsi_sr.get_sr()

@@ -27,6 +27,7 @@ from tests.storage import (
 @pytest.mark.usefixtures('image_format')
 @pytest.mark.usefixtures("lvmoiscsi_sr")
 @pytest.mark.thick_provisioned
+@pytest.mark.xfail_on_xcpng_9_0("TBD multipath maps are not named by SCSI id")
 class TestLVMOISCSISR:
     @pytest.mark.quicktest
     def test_quicktest(self, lvmoiscsi_sr: SR) -> None:
