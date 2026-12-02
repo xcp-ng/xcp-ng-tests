@@ -20,6 +20,7 @@ def host_with_http_nbd_transfer_tests(
 
 
 @pytest.mark.usefixtures("host_with_http_nbd_transfer_tests")
+@pytest.mark.xfail_on_xcpng_9_0("TBD package http-nbd-transfer is missing")
 class TestHttpNbdTransfer:
     def test_http_nbd_transfer_tests(
         self, host_with_http_nbd_transfer_tests: Host
