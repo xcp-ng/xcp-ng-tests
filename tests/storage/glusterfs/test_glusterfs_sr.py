@@ -7,7 +7,7 @@ from lib.common import InterruptShield, vm_image, wait_for
 from lib.host import Host
 from lib.pool import Pool
 from lib.sr import SR
-from lib.vdi import VDI
+from lib.vdi import VDI, ImageFormat
 from lib.vm import VM
 from tests.storage import vdi_is_open, vdi_on_boot_reset
 
@@ -22,6 +22,13 @@ class TestGlusterFSSR:
 
     def test_vdi_is_not_open(self, vdi_on_glusterfs_sr: VDI) -> None:
         assert not vdi_is_open(vdi_on_glusterfs_sr)
+
+    def test_vdi_image_format(self, vdi_on_glusterfs_sr: VDI, image_format: ImageFormat) -> None:
+        fmt = vdi_on_glusterfs_sr.get_image_format()
+        # feature-detect: if the SM doesn't report image-format, skip this check
+        if not fmt:
+            pytest.skip("SM does not report sm-config:image-format; skipping format check")
+        assert fmt == image_format
 
     @pytest.mark.small_vm # run with a small VM to test the features
     @pytest.mark.big_vm # and ideally with a big VM to test it scales
