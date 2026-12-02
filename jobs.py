@@ -802,7 +802,7 @@ def build_pytest_cmd(job_data: JobData, hosts: str | None = None, host_version: 
     if hosts is not None:
         try:
             host = hosts.split(',')[0]
-            host_version = ssh(host, "lsb_release -sr")
+            host_version = ssh(host, ". /etc/os-release && echo $VERSION_ID")
         except Exception as e:
             print(e, file=sys.stderr)
 
