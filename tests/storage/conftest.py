@@ -21,9 +21,22 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
             items.insert(0, item)
 
 @pytest.fixture(scope='module')
-def storage_test_vm(running_unix_vm: VM) -> Generator[VM, None, None]:
-    install_randstream(running_unix_vm)
-    yield running_unix_vm
+def storage_test_vm(host: Host, unix_vm: VM) -> Generator[VM, None, None]:
+    """
+    A running VM to plug VDIs of the SRs under test into.
+
+    It must run on the master (`host`), where the local SRs under test are created.
+    """
+    vm = unix_vm
+    # Only a VM reused with --vm=<uuid> can already be running
+    if not vm.is_running():
+        vm.start(on=host.uuid)
+    assert vm.is_running_on_host(host), (
+        f"VM {vm.uuid} must run on the master {host}, where the local SRs under test are"
+    )
+    vm.wait_for_vm_running_and_ssh_up()
+    install_randstream(vm)
+    yield vm
 
 @pytest.fixture()
 def temp_large_dir(host: Host) -> Generator[TempLargeDir, None, None]:

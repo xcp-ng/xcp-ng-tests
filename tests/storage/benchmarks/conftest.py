@@ -24,8 +24,8 @@ MAX_LENGTH = 64 * GiB
 
 
 @pytest.fixture(scope="module")
-def running_unix_vm_with_fio(running_unix_vm: VM) -> Generator[VM, None, None]:
-    vm = running_unix_vm
+def running_unix_vm_with_fio(storage_test_vm: VM) -> Generator[VM, None, None]:
+    vm = storage_test_vm
     snapshot = vm.snapshot()
 
     package_manager = vm.detect_package_manager()
