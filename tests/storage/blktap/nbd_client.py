@@ -451,6 +451,8 @@ def cmd_leave(args: argparse.Namespace) -> Dict[str, Any]:
         c.greeting()
     if args.step == 'half-flags':
         c.send(b'\0\0')
+    elif args.step == 'after-flags':
+        c.client_flags()
     elif args.step == 'half-option-header':
         c.client_flags()
         c.send(struct.pack('>Q', NBD_OPT_MAGIC))
@@ -464,6 +466,16 @@ def cmd_leave(args: argparse.Namespace) -> Dict[str, Any]:
         c.reset()
     else:
         c.close()
+    return {}
+
+def cmd_overlapping(args: argparse.Namespace) -> Dict[str, Any]:
+    """Two handshakes at the same time: the first client leaves before sending its flags, then the second."""
+    first = Nbd(args.socket)
+    first.greeting()
+    second = Nbd(args.socket)
+    second.greeting()
+    first.close()
+    second.close()
     return {}
 
 def cmd_opt_abort(args: argparse.Namespace) -> Dict[str, Any]:
@@ -566,6 +578,25 @@ def cmd_close_in_flight(args: argparse.Namespace) -> Dict[str, Any]:
     else:
         c.close()
     return {}
+
+def cmd_reads_until_closed(args: argparse.Namespace) -> Dict[str, Any]:
+    """1 MiB reads all over the export, 8 of them always in flight, until the server closes the connection."""
+    c = Nbd(args.socket, timeout=10)
+    c.handshake()
+    blocks = c.size // MiB
+    for i in range(8):
+        c.send_request(NBD_CMD_READ, i % blocks * MiB, MiB)
+    completed = 0
+    try:
+        while True:
+            reply = c.recv_reply(MiB)
+            if reply.error:
+                raise ProtocolError(f"read {reply.handle} failed with error {reply.error}")
+            completed += 1
+            c.send_request(NBD_CMD_READ, (completed + 7) % blocks * MiB, MiB)
+    except (EOFError, OSError):
+        pass
+    return {'completed': completed}
 
 # --- probes of the tapdisk, while a client misbehaves ---
 
@@ -869,11 +900,13 @@ COMMANDS = {
     'block-status': cmd_block_status,
     'split-request': cmd_split_request,
     'leave': cmd_leave,
+    'overlapping': cmd_overlapping,
     'opt-abort': cmd_opt_abort,
     'option': cmd_option,
     'request': cmd_request,
     'read-size': cmd_read_size,
     'close-in-flight': cmd_close_in_flight,
+    'reads-until-closed': cmd_reads_until_closed,
     'oldstyle': cmd_oldstyle,
     'no-negotiation': cmd_no_negotiation,
     'no-negotiation-slow-reader': cmd_no_negotiation_slow_reader,
