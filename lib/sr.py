@@ -304,7 +304,7 @@ class SR:
 
     def run_quicktest(self, sr_specific: bool = True) -> None:
         scoping = _quicktest_scoping(self.pool.master.hostname_or_ip)
-        cmd = f"{QUICKTEST_BIN} -sr {self.uuid}"
+        cmd = f"timeout 2h {QUICKTEST_BIN} -sr {self.uuid}"
 
         if scoping is QuicktestScoping.WITH_TAG_PARAM:
             cmd += " -with-tag sr" if sr_specific else " -without-tag sr"
