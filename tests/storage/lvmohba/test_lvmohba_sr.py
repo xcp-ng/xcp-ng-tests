@@ -29,6 +29,7 @@ from tests.storage import (
 @pytest.mark.thick_provisioned
 class TestLVMOHBASR:
     @pytest.mark.quicktest
+    @pytest.mark.xfail_on_xcpng_9_0("TBD quicktest checks the VDI size on the master, but plugs it on any host")
     def test_quicktest(self, lvmohba_sr: SR) -> None:
         lvmohba_sr.run_quicktest()
 

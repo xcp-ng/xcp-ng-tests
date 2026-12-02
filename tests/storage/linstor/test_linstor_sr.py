@@ -95,6 +95,7 @@ def get_vdi_host(pool: Pool, vdi_uuid: str, path: str) -> Host:
 @pytest.mark.usefixtures("linstor_sr")
 class TestLinstorSR:
     @pytest.mark.quicktest
+    @pytest.mark.xfail_on_xcpng_9_0("TBD quicktest checks the VDI size on the master, but plugs it on any host")
     def test_quicktest(self, linstor_sr: SR, provisioning_type: str) -> None:
         try:
             linstor_sr.run_quicktest()

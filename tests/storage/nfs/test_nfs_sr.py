@@ -28,6 +28,7 @@ from tests.storage import (
 @pytest.mark.usefixtures('image_format')
 class TestNFSSR:
     @pytest.mark.quicktest
+    @pytest.mark.xfail_on_xcpng_9_0("TBD quicktest checks the VDI size on the master, but plugs it on any host")
     @pytest.mark.parametrize('dispatch_nfs', ['nfs_sr', 'nfs4_sr'], indirect=True)
     def test_quicktest(self, dispatch_nfs: SR) -> None:
         sr = dispatch_nfs
