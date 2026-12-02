@@ -21,6 +21,7 @@ from tests.storage import (
     vdi_export_import,
     vdi_is_open,
     vdi_on_boot_reset,
+    vdi_on_boot_reset_during_leaf_coalesce,
     xva_export_import,
 )
 
@@ -150,5 +151,10 @@ class TestEXTSR:
     @pytest.mark.small_vm
     def test_vdi_on_boot_reset(self, vm_on_ext_sr: VM, interrupt_shield: InterruptShield) -> None:
         vdi_on_boot_reset(vm_on_ext_sr, interrupt_shield)
+
+    @pytest.mark.small_vm
+    def test_vdi_on_boot_reset_during_leaf_coalesce(self, vm_on_ext_sr: VM, ext_sr: SR,
+                                                    interrupt_shield: InterruptShield) -> None:
+        vdi_on_boot_reset_during_leaf_coalesce(vm_on_ext_sr, ext_sr, interrupt_shield)
 
     # *** End of tests with reboots

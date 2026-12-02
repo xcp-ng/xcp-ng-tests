@@ -6,7 +6,8 @@ from dataclasses import dataclass
 
 from lib import config
 from lib.commands import SSHCommandFailed
-from lib.common import InterruptShield, MiB, PackageManagerEnum, strtobool, wait_for
+from lib.common import InterruptShield, MiB, PackageManagerEnum, strtobool, wait_for, wait_for_not
+from lib.fistpoint import FistPoint
 from lib.host import Host
 from lib.snapshot import Snapshot
 from lib.sr import SR
@@ -542,3 +543,55 @@ def vdi_on_boot_reset(vm: VM, interrupt_shield: InterruptShield) -> None:
     assert not vm.file_exists(tmp_file)
 
     vm.shutdown()
+
+
+def vdi_on_boot_reset_during_leaf_coalesce(vm: VM, sr: SR, interrupt_shield: InterruptShield) -> None:
+    """
+    Set `on-boot: reset` on a VDI while the GC is about to leaf-coalesce it,
+    then start the VM.
+
+    The GC checks on-boot when it picks a leaf-coalesce candidate, and merges
+    the leaf into its parent later. If on-boot=reset is set in between, the VDI
+    can be left without a parent, and vdi_epoch_begin fails at VM start. The
+    LVHDRT_coaleaf_delay_3 fistpoint makes the GC sleep 30 s just before the
+    merge, which is when on-boot is set here.
+    """
+    delay_fist = "LVHDRT_coaleaf_delay_3"
+    gc_host = sr.main_host()
+
+    with interrupt_shield() as defer:
+        # A new VDI has no parent: after the merge, it would have none left.
+        vdi = sr.create_vdi()
+        defer(vdi.destroy)
+        vm.connect_vdi(vdi)
+        defer(lambda: vm.disconnect_vdi(vdi))
+
+    snapshot = vdi.snapshot()
+    with FistPoint(gc_host, "GCLoop_no_pause"), FistPoint(gc_host, delay_fist):
+        # The base left by the snapshot now has one child, the VDI: the GC,
+        # started by the deletion, will leaf-coalesce it.
+        snapshot.destroy()
+
+        def gc_paused_before_merging_vdi() -> bool:
+            if sr.param_get("other-config", key=delay_fist, accept_unknown_key=True) != "active":
+                return False
+            # Make sure the GC is paused on this VDI, not on another candidate.
+            res = gc_host.ssh_with_result(f"grep -q 'Leaf-coalescing {vdi.uuid[:8]}' /var/log/SMlog")
+            return res.returncode == 0
+        wait_for(gc_paused_before_merging_vdi, "Wait for the GC to pause before leaf-coalescing the VDI",
+                 timeout_secs=10 * 60)
+
+        with interrupt_shield() as defer:
+            vdi.param_set("on-boot", "reset")
+            defer(lambda: vdi.param_set("on-boot", "persist"))
+
+        wait_for(lambda: sr.param_get("other-config", key=delay_fist, accept_unknown_key=True) is None,
+                 "Wait for the GC to resume")
+    wait_for_not(sr.is_gc_running, "Wait for the GC to finish", timeout_secs=10 * 60)
+
+    # Fails in vdi_epoch_begin if the VDI was merged into its parent.
+    vm.start()
+    try:
+        vm.wait_for_os_booted()
+    finally:
+        vm.shutdown(verify=True)

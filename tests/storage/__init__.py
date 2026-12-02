@@ -12,5 +12,6 @@ from .storage import (
     vdi_export_import,
     vdi_is_open,
     vdi_on_boot_reset,
+    vdi_on_boot_reset_during_leaf_coalesce,
     xva_export_import,
 )

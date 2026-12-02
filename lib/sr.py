@@ -196,6 +196,10 @@ class SR:
         logging.info("Scan SR " + self.uuid)
         self.pool.master.xe('sr-scan', {'uuid': self.uuid})
 
+    def is_gc_running(self) -> bool:
+        output = self.main_host().ssh(f'/opt/xensource/sm/cleanup.py -q -u {self.uuid}')
+        return output.strip() == 'Currently running: True'
+
     def hosts_uuids(self) -> list[str]:
         return safe_split(self.pool.master.xe('pbd-list', {'sr-uuid': self.uuid, 'params': 'host-uuid'}, minimal=True))
 

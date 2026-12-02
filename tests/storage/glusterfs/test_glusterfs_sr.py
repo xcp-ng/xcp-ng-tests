@@ -9,7 +9,7 @@ from lib.pool import Pool
 from lib.sr import SR
 from lib.vdi import VDI
 from lib.vm import VM
-from tests.storage import vdi_is_open, vdi_on_boot_reset
+from tests.storage import vdi_is_open, vdi_on_boot_reset, vdi_on_boot_reset_during_leaf_coalesce
 
 # Requirements:
 # - one XCP-ng host >= 8.2 with an additional unused disk for the SR
@@ -64,6 +64,11 @@ class TestGlusterFSSR:
     @pytest.mark.small_vm
     def test_vdi_on_boot_reset(self, vm_on_glusterfs_sr: VM, interrupt_shield: InterruptShield) -> None:
         vdi_on_boot_reset(vm_on_glusterfs_sr, interrupt_shield)
+
+    @pytest.mark.small_vm
+    def test_vdi_on_boot_reset_during_leaf_coalesce(self, vm_on_glusterfs_sr: VM, glusterfs_sr: SR,
+                                                    interrupt_shield: InterruptShield) -> None:
+        vdi_on_boot_reset_during_leaf_coalesce(vm_on_glusterfs_sr, glusterfs_sr, interrupt_shield)
 
     # *** tests with reboots (longer tests).
 
