@@ -2,18 +2,19 @@ from __future__ import annotations
 
 import logging
 import time
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 
 from lib import config
 from lib.commands import SSHCommandFailed
-from lib.common import InterruptShield, MiB, PackageManagerEnum, strtobool, wait_for
+from lib.common import GiB, InterruptShield, MiB, PackageManagerEnum, strtobool, wait_for
 from lib.host import Host
 from lib.snapshot import Snapshot
 from lib.sr import SR
 from lib.vdi import VDI, ImageFormat
 from lib.vm import VM
 
-from typing import Literal, NamedTuple
+from typing import Iterator, Literal, NamedTuple
 
 def try_to_create_sr_with_missing_device(sr_type: str, label: str, host: Host) -> None:
     try:
@@ -120,6 +121,65 @@ def live_storage_migration_then_come_back(vm: VM, prov_host: Host, dest_host: Ho
 
     if vdi_name is not None:
         vm.destroy_vdi_by_name(vdi_name)
+
+def cold_migration_gc_race(vm: VM, prov_host: Host, dest_host: Host, dest_sr: SR,
+                           interrupt_shield: InterruptShield, extra_disks: int = 1, rounds: int = 10) -> None:
+    """
+    Cold-migrate a VM with several disks back and forth, and start it after
+    each migration, to catch the GC deleting the parent of a migrated disk.
+
+    The migration of each disk ends with vdi_compose, which rebases the new
+    disk onto its copied parent and hides that parent, then destroys a
+    temporary snapshot, which starts the GC: the GC is often still busy when
+    the next disk is composed. vdi_compose doesn't hold the SR lock, so a GC
+    scan can read the disk before the rebase and its parent after it is
+    hidden, see a hidden VDI with no children, and delete it. The VM start
+    then fails with ENOENT on that parent.
+
+    This is a race: more disks and rounds make it more likely to happen. It
+    only has a real chance with QCOW2 on a remote SR: the GC reads each QCOW2
+    image separately, which is slow over NFS, and vdi_compose runs lsof
+    between releasing the SR lock and the rebase. With VHD, or on a local SR,
+    the scan and vdi_compose only take a few milliseconds.
+
+    Left alone, the GC is started by the same step of each migration, so its
+    scans always line up the same way with the next vdi_compose. The GC is
+    therefore run back to back during the migrations to the provider SR, so
+    that its scans fall at a different point of vdi_compose every time.
+    """
+    prov_sr = vm.get_sr()
+
+    with interrupt_shield() as defer:
+        for _ in range(extra_disks):
+            vdi = prov_sr.create_vdi(virtual_size=GiB)
+            vm.connect_vdi(vdi)
+            defer(lambda name=vdi.name(): vm.destroy_vdi_by_name(name))
+
+    for i in range(rounds):
+        for host, sr in ((dest_host, dest_sr), (prov_host, prov_sr)):
+            logging.info(f"Round {i + 1}/{rounds}: migrate to SR {sr.uuid}")
+            with gc_loop(sr) if sr == prov_sr else nullcontext():
+                vm.migrate(host, sr)
+                wait_for(lambda sr=sr: vm.all_vdis_on_sr(sr), f"Wait for all VDIs on SR {sr.uuid}")
+            # Fails if the GC deleted the parent of a migrated disk.
+            vm.start(on=host.uuid)
+            vm.shutdown(force=True, verify=True)
+
+@contextmanager
+def gc_loop(sr: SR) -> Iterator[None]:
+    """Run the GC of `sr` on the pool master back to back until the block ends."""
+    master = sr.pool.master
+    unit = 'SMGC@' + sr.uuid.replace('-', r'\x2d')
+    # systemctl start waits for the GC to exit, or joins the GC that sm started.
+    pid = master.ssh(f"nohup sh -c 'while :; do systemctl start \"{unit}\"; done' "
+                     "</dev/null >/dev/null 2>&1 & echo $!")
+    logging.info(f"Run {unit} back to back on {master} (pid {pid})")
+    try:
+        yield
+    finally:
+        # The GC that is running goes on, like any GC that sm starts.
+        master.ssh(f'kill {pid}')
+        logging.info(f"Stopped running {unit} back to back")
 
 def vdi_is_open(vdi: VDI) -> bool:
     sr = vdi.sr

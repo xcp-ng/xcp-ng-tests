@@ -3,6 +3,7 @@ from .storage import (
     TempLargeDir,
     XVACompression,
     coalesce_integrity,
+    cold_migration_gc_race,
     cold_migration_then_come_back,
     full_vdi_write,
     install_randstream,
