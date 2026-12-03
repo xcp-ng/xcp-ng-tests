@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 import logging
 import time
 from dataclasses import dataclass
@@ -12,6 +14,19 @@ from lib.snapshot import Snapshot
 from lib.sr import SR
 from lib.vdi import VDI, ImageFormat
 from lib.vm import VM
+from tests.storage.qcow2_compression import (
+    assert_image_is_sane,
+    assert_written_uncompressed,
+    compress_vdi_image,
+    create_compressed_image,
+    image_path,
+    is_lvm_sr,
+    opened_image,
+    pattern_generate_cmd,
+    pattern_sha256,
+    qemu_img_check,
+    sha256_cmd,
+)
 
 from typing import Literal, NamedTuple
 
@@ -27,14 +42,20 @@ def try_to_create_sr_with_missing_device(sr_type: str, label: str, host: Host) -
     assert False, 'SR creation should not have succeeded!'
 
 def cold_migration_then_come_back(vm: VM, prov_host: Host, dest_host: Host, dest_sr: SR,
-                                  image_format: ImageFormat) -> None:
-    """ Storage migration of a shutdown VM, then migrate it back. """
+                                  image_format: ImageFormat, *, compress: bool = False) -> None:
+    """
+    Storage migration of a shutdown VM, then migrate it back.
+
+    With `compress`, the data VDI is a QCOW2 image made of compressed clusters.
+    """
     prov_sr = vm.get_sr()
     vdi_name = None
     integrity_check = not vm.is_windows
     dev = ""
     spans: list[StreamSpan] = []
 
+    if compress and not integrity_check:
+        pytest.skip("compressed images are only tested with integrity checks (no Windows VM)")
     if integrity_check:
         # the vdi will be destroyed with the vm
         vdi = prov_sr.create_vdi(virtual_size=config.volume_size(image_format))
@@ -44,9 +65,18 @@ def cold_migration_then_come_back(vm: VM, prov_host: Host, dest_host: Host, dest
         vm.wait_for_vm_running_and_ssh_up()
         install_randstream(vm)
         dev = f'/dev/{vbd.param_get("device")}'
-        spans = partially_populate_device(vm, dev, config.volume_size(image_format), image_format)
+        if compress:
+            require_linux_vm(vm)
+        spans = partially_populate_device(vm, dev, config.volume_size(image_format), image_format,
+                                          pattern_spans=[0, 2] if compress else [])
         validate_partially_populated_device(vm, dev, spans)
         vm.shutdown(verify=True)
+        if compress:
+            compress_vdi_image(prov_host, vdi)
+            vm.start(on=prov_host.uuid)
+            vm.wait_for_vm_running_and_ssh_up()
+            validate_partially_populated_device(vm, dev, spans)
+            vm.shutdown(verify=True)
 
     assert vm.is_halted()
 
@@ -78,14 +108,22 @@ def cold_migration_then_come_back(vm: VM, prov_host: Host, dest_host: Host, dest
         vm.destroy_vdi_by_name(vdi_name)
 
 def live_storage_migration_then_come_back(vm: VM, prov_host: Host, dest_host: Host, dest_sr: SR,
-                                          image_format: ImageFormat) -> None:
+                                          image_format: ImageFormat, *, compress: bool = False) -> None:
+    """
+    Live storage migration of a VM, then migrate it back.
+
+    With `compress`, the data VDI is a QCOW2 image made of compressed clusters.
+    """
     prov_sr = vm.get_sr()
     vdi_name = None
     integrity_check = not vm.is_windows
     dev = ""
     spans: list[StreamSpan] = []
     vbd = None
+    vdi: VDI | None = None
 
+    if compress and not integrity_check:
+        pytest.skip("compressed images are only tested with integrity checks (no Windows VM)")
     if integrity_check:
         vdi = prov_sr.create_vdi(virtual_size=config.volume_size(image_format))
         vdi_name = vdi.name()
@@ -99,8 +137,19 @@ def live_storage_migration_then_come_back(vm: VM, prov_host: Host, dest_host: Ho
         install_randstream(vm)
         assert vbd is not None
         dev = f'/dev/{vbd.param_get("device")}'
-        spans = partially_populate_device(vm, dev, config.volume_size(image_format), image_format)
+        if compress:
+            require_linux_vm(vm)
+        spans = partially_populate_device(vm, dev, config.volume_size(image_format), image_format,
+                                          pattern_spans=[0, 2] if compress else [])
         validate_partially_populated_device(vm, dev, spans)
+        if compress:
+            # the image can only be rewritten while the VDI is detached
+            vm.shutdown(verify=True)
+            assert vdi is not None
+            compress_vdi_image(prov_host, vdi)
+            vm.start(on=prov_host.uuid)
+            vm.wait_for_vm_running_and_ssh_up()
+            validate_partially_populated_device(vm, dev, spans)
 
     # Move the VM to another host of the pool
     vm.migrate(dest_host, dest_sr)
@@ -193,18 +242,38 @@ def randstream(vm: VM, args: str) -> str:
 
 CoalesceOperation = Literal['snapshot', 'clone']
 
+def reconnect_vdi(vm: VM, vdi: VDI) -> str:
+    """Plug again a VDI unplugged with `vm.disconnect_vdi()`, and return its new device path."""
+    vbd = vm.connect_vdi(vdi)
+    return f'/dev/{vbd.param_get("device")}'
+
 def coalesce_integrity(vm: VM, vdi: VDI, vdi_op: CoalesceOperation, interrupt_shield: InterruptShield,
-                       image_format: ImageFormat) -> None:
+                       image_format: ImageFormat, *, compress_base: bool = False) -> None:
+    """
+    Check the data integrity of a VDI after the coalesce following a snapshot or a clone.
+
+    With `compress_base`, the data written before the snapshot/clone is stored in compressed
+    QCOW2 clusters: the GC has to coalesce over a compressed parent.
+    """
     vdi_size = vdi.get_virtual_size()
+    if compress_base:
+        require_linux_vm(vm)
     with interrupt_shield() as defer:
         vbd = vm.connect_vdi(vdi)
         defer(lambda: vm.disconnect_vdi(vdi))
 
     dev = f'/dev/{vbd.param_get("device")}'
     # generate at the start, in the middle and the end of the disk
-    spans = partially_populate_device(vm, dev, vdi_size, image_format, 4, skip_spans=[1])
+    # when compressing, spans 0 and 2 are compressible while span 3 stays random (stored uncompressed)
+    spans = partially_populate_device(vm, dev, vdi_size, image_format, 4, skip_spans=[1],
+                                      pattern_spans=[0, 2] if compress_base else [])
     # make sure we can read that exact data before the snapshot/clone
     validate_partially_populated_device(vm, dev, spans)
+    if compress_base:
+        vm.disconnect_vdi(vdi)
+        compress_vdi_image(vm.host, vdi)
+        dev = reconnect_vdi(vm, vdi)
+        validate_partially_populated_device(vm, dev, spans)
     with interrupt_shield() as defer:
         match vdi_op:
             case 'clone': new_vdi = vdi.clone()
@@ -225,6 +294,16 @@ def coalesce_integrity(vm: VM, vdi: VDI, vdi_op: CoalesceOperation, interrupt_sh
 
     # verify the data is still as expected
     validate_partially_populated_device(vm, dev, spans)
+
+    if compress_base:
+        # the coalesced image must still be consistent. Depending on the coalesce direction,
+        # the untouched compressed clusters may remain or have been copied uncompressed.
+        vm.disconnect_vdi(vdi)
+        with opened_image(vm.host, vdi) as path:
+            check = assert_image_is_sane(vm.host, path)
+            logging.info(f"Coalesced image: {check.get('compressed-clusters', 0)} compressed clusters")
+        dev = reconnect_vdi(vm, vdi)
+        validate_partially_populated_device(vm, dev, spans)
 
 XVACompression = Literal['none', 'gzip', 'zstd']
 
@@ -400,6 +479,52 @@ class StreamSpan:
         expected_flags = f'--expected-checksum {self.checksum}' if self.checksum is not None else ''
         randstream(vm, f'validate {expected_flags} --position {self.position} --size {self.size} {dev}')
 
+@dataclass
+class PatternSpan(StreamSpan):
+    """
+    A span filled with a highly compressible pattern, instead of random data.
+
+    Its content is the `pattern_offset`..`pattern_offset + size` slice of the pattern of the
+    seed it was generated with, so that the checksum is known without reading the device.
+    """
+    seed: int | None = None
+    pattern_offset: int = 0
+
+    def generate(self, vm: VM, dev: str, seed: int | None = None) -> str:
+        assert seed is not None, "a pattern span needs a seed"
+        assert self.pattern_offset == 0, "only a whole pattern span can be generated"
+        vm.ssh(pattern_generate_cmd(seed, self.size, dev, self.position))
+        self.seed = seed
+        self.checksum = pattern_sha256(seed, self.size)
+        return self.checksum
+
+    def validate(self, vm: VM, dev: str) -> None:
+        assert self.checksum is not None
+        actual = vm.ssh(sha256_cmd(dev, self.position, self.size)).split()[0]
+        assert actual == self.checksum, f"unexpected content in {dev} at {self.position} (size {self.size})"
+
+    def split(self, position: int, size: int) -> tuple[PatternSpan, PatternSpan]:
+        """
+        Return the parts of this span before and after `position`..`position + size`.
+
+        Used to keep validating what remains of the pattern after a part of it was overwritten.
+        """
+        assert self.seed is not None
+        assert self.position < position and position + size < self.position + self.size
+        head_size = position - self.position
+        tail_offset = self.pattern_offset + head_size + size
+        tail_size = self.position + self.size - position - size
+        head = PatternSpan(self.position, head_size, pattern_sha256(self.seed, head_size, self.pattern_offset),
+                           self.seed, self.pattern_offset)
+        tail = PatternSpan(position + size, tail_size, pattern_sha256(self.seed, tail_size, tail_offset),
+                           self.seed, tail_offset)
+        return head, tail
+
+def require_linux_vm(vm: VM) -> None:
+    # PatternSpan relies on GNU coreutils or busybox `dd` flags
+    if vm.ssh('uname -s') != 'Linux':
+        pytest.skip("compressible data generation requires a Linux VM")
+
 def compute_span_layout(dev_size: int, total_size: int, num_spans: int, block_size: int) -> list[tuple[int, int]]:
     """
     Compute the positions and sizes of spans across a device.
@@ -459,7 +584,8 @@ def compute_span_layout(dev_size: int, total_size: int, num_spans: int, block_si
 
 
 def partially_populate_device(vm: VM, dev_path: str, dev_size: int, image_format: ImageFormat,
-                              num_spans: int = 3, skip_spans: list[int] = []) -> list[StreamSpan]:
+                              num_spans: int = 3, skip_spans: list[int] = [],
+                              pattern_spans: list[int] = []) -> list[StreamSpan]:
     """
     Generate random data in multiple spans across a device.
 
@@ -492,6 +618,8 @@ def partially_populate_device(vm: VM, dev_path: str, dev_size: int, image_format
         skip_spans: List of span indices to skip (no data generated).
                    Skipped spans still exist in returned list with checksum=None.
                    (default: [])
+        pattern_spans: List of span indices filled with a highly compressible pattern
+                       instead of random data (see PatternSpan). (default: [])
                Span alignment is controlled by the --write-volume-align pytest option.
 
     Returns:
@@ -503,11 +631,14 @@ def partially_populate_device(vm: VM, dev_path: str, dev_size: int, image_format
     # Validate skip_spans
     assert all(0 <= i < num_spans for i in skip_spans), \
         f"Invalid span index in skip_spans: must be 0 <= i < {num_spans}"
+    assert all(0 <= i < num_spans for i in pattern_spans), \
+        f"Invalid span index in pattern_spans: must be 0 <= i < {num_spans}"
 
     layout = compute_span_layout(dev_size, total_size, num_spans, config.write_volume_align)
     spans: list[StreamSpan] = []
     for i, (position, size) in enumerate(layout):
-        span = StreamSpan(position=position, size=size)
+        span = PatternSpan(position=position, size=size) if i in pattern_spans \
+            else StreamSpan(position=position, size=size)
         if i not in skip_spans:
             span.generate(vm, dev_path, seed=1000 + i)
         spans.append(span)
@@ -542,3 +673,233 @@ def vdi_on_boot_reset(vm: VM, interrupt_shield: InterruptShield) -> None:
     assert not vm.file_exists(tmp_file)
 
     vm.shutdown()
+
+
+# Tests of compressed QCOW2 images.
+# Compressed images are small and are built in the dom0: keep them reasonably sized.
+COMPRESSED_VDI_SIZE = 256 * MiB
+COMPRESSED_DATA_SIZE = 64 * MiB
+# room for the compressed COMPRESSED_DATA_SIZE pattern (a few hundred KiB), not for the data written later
+COMPRESSED_LV_SIZE = 8 * MiB
+
+def vdi_physical_utilisation(vdi: VDI) -> int:
+    return int(vdi.param_get('physical-utilisation'))
+
+def compressed_vdi_read_write(vm: VM, sr: SR, image_format: ImageFormat, interrupt_shield: InterruptShield, *,
+                              extended_l2: bool) -> None:
+    """
+    Compress the image of a populated VDI, then read and partially overwrite its compressed clusters.
+
+    The overwrites are not aligned on clusters, so that tapdisk has to merge new data with
+    the decompressed content of the clusters.
+    """
+    require_linux_vm(vm)
+    vdi_size = config.volume_size(image_format)
+    with interrupt_shield() as defer:
+        vdi = sr.create_vdi(virtual_size=vdi_size)
+        defer(lambda: vdi.destroy())
+    with interrupt_shield() as defer:
+        vbd = vm.connect_vdi(vdi)
+        defer(lambda: vm.disconnect_vdi(vdi) if vdi in vm.vdis else None)
+    dev = f'/dev/{vbd.param_get("device")}'
+
+    # mix of compressible spans (0 and 2) and random ones (1 and 3)
+    spans = partially_populate_device(vm, dev, vdi_size, image_format, 4, pattern_spans=[0, 2])
+    validate_partially_populated_device(vm, dev, spans)
+    vm.disconnect_vdi(vdi)
+
+    check = compress_vdi_image(vm.host, vdi, extended_l2=extended_l2)
+    logging.info(f"{check['compressed-clusters']} compressed clusters out of {check['allocated-clusters']}")
+    if not is_lvm_sr(vdi):
+        # On a file SR, the utilisation is the size of the file, which is a lot smaller now
+        written = sum(span.size for span in spans)
+        compressible = spans[0].size + spans[2].size
+        utilisation = vdi_physical_utilisation(vdi)
+        assert utilisation < written - compressible // 2, \
+            f"utilisation {utilisation} does not reflect the compression of {compressible} bytes"
+
+    dev = reconnect_vdi(vm, vdi)
+    validate_partially_populated_device(vm, dev, spans)
+
+    # Overwrite, with unaligned writes, a part of each compressible span: with random data
+    # for span 0, with another pattern for span 2.
+    new_spans: list[StreamSpan] = []
+    for index, new_span, seed in (
+        (0, StreamSpan(spans[0].position + spans[0].size // 3 + 4097, spans[0].size // 3 + 513), 10),
+        (2, PatternSpan(spans[2].position + spans[2].size // 4 + 1, spans[2].size // 2 + 12345), 11),
+    ):
+        old_span = spans[index]
+        assert isinstance(old_span, PatternSpan)
+        new_span.generate(vm, dev, seed=seed)
+        new_spans.extend(old_span.split(new_span.position, new_span.size))
+        new_spans.append(new_span)
+    new_spans.extend((spans[1], spans[3]))
+    validate_partially_populated_device(vm, dev, new_spans)
+
+    # check the image once written by tapdisk, and that the data survives a new attach
+    vm.disconnect_vdi(vdi)
+    with opened_image(vm.host, vdi) as path:
+        assert_written_uncompressed(path, check, assert_image_is_sane(vm.host, path))
+    dev = reconnect_vdi(vm, vdi)
+    validate_partially_populated_device(vm, dev, new_spans)
+
+def compressed_image_scan(vm: VM, sr: SR, interrupt_shield: InterruptShield, *, extended_l2: bool) -> None:
+    """
+    Put a compressed QCOW2 image in the SR, unknown to XAPI, and let `sr-scan` discover it.
+    """
+    require_linux_vm(vm)
+    host = sr.pool.master
+    vdi = VDI(host.ssh('uuidgen'), sr=sr)
+    path = image_path(vdi)
+    with interrupt_shield() as defer:
+        if is_lvm_sr(vdi):
+            lv_name = path.split('/')[-1]
+            vg = path.split('/')[-2]
+            # An LV barely larger than the compressed image, as a user copying it would do: new data is
+            # appended to the image uncompressed, SM has to inflate the LV before tapdisk writes.
+            host.ssh(f'lvcreate -y -n {lv_name} -L {COMPRESSED_LV_SIZE}B {vg}')
+            # if the VDI is introduced by the scan, destroying it removes the LV
+            defer(lambda: host.ssh(f'lvremove -f {path}', check=False))
+        else:
+            defer(lambda: host.ssh(f'rm -f {path}'))
+        defer(lambda: vdi.destroy() if host.xe('vdi-list', {'uuid': vdi.uuid}, minimal=True) else None)
+        with opened_image(host, vdi):
+            check = create_compressed_image(host, path, COMPRESSED_VDI_SIZE, COMPRESSED_DATA_SIZE, seed=20,
+                                            extended_l2=extended_l2)
+
+    sr.scan()
+    assert host.xe('vdi-list', {'uuid': vdi.uuid}, minimal=True) == vdi.uuid, \
+        f"the compressed image was not discovered by sr-scan on {sr}"
+    assert vdi.get_virtual_size() == COMPRESSED_VDI_SIZE
+    assert vdi.get_image_format() in (None, 'qcow2')
+    utilisation = vdi_physical_utilisation(vdi)
+    assert utilisation > 0
+    if not is_lvm_sr(vdi):
+        assert utilisation < COMPRESSED_DATA_SIZE // 4, \
+            f"utilisation {utilisation} does not reflect the compression of {COMPRESSED_DATA_SIZE} bytes"
+
+    with interrupt_shield() as defer:
+        vbd = vm.connect_vdi(vdi)
+        defer(lambda: vm.disconnect_vdi(vdi) if vdi in vm.vdis else None)
+    dev = f'/dev/{vbd.param_get("device")}'
+    data = PatternSpan(0, COMPRESSED_DATA_SIZE, pattern_sha256(20, COMPRESSED_DATA_SIZE), seed=20)
+    data.validate(vm, dev)
+
+    # write over the start of the compressed data, and in the unallocated area
+    new_data = StreamSpan(4097, MiB)
+    new_data.generate(vm, dev, seed=21)
+    _, tail = data.split(new_data.position, new_data.size)
+    head = PatternSpan(0, 4097, pattern_sha256(20, 4097), seed=20)
+    # more than COMPRESSED_LV_SIZE, so that the LV of an LVM SR has to grow
+    after = PatternSpan(COMPRESSED_DATA_SIZE + 3 * MiB, 2 * COMPRESSED_LV_SIZE)
+    after.generate(vm, dev, seed=22)
+    validate_partially_populated_device(vm, dev, [head, new_data, tail, after])
+
+    vm.disconnect_vdi(vdi)
+    with opened_image(host, vdi) as path:
+        assert_written_uncompressed(path, check, assert_image_is_sane(host, path))
+
+def compressed_image_import(vm: VM, sr: SR, interrupt_shield: InterruptShield, *, extended_l2: bool) -> None:
+    """Import a compressed QCOW2 image with `vdi-import format=qcow2`."""
+    require_linux_vm(vm)
+    host = sr.pool.master
+    with interrupt_shield() as defer:
+        src = host.ssh('mktemp /var/tmp/qcow2-compression-XXXXXX.qcow2')
+        defer(lambda: host.ssh(f'rm -f {src}'))
+    create_compressed_image(host, src, COMPRESSED_VDI_SIZE, COMPRESSED_DATA_SIZE, seed=30, extended_l2=extended_l2)
+
+    with interrupt_shield() as defer:
+        vdi = sr.create_vdi(virtual_size=COMPRESSED_VDI_SIZE, image_format='qcow2')
+        defer(lambda: vdi.destroy())
+    host.xe('vdi-import', {'uuid': vdi.uuid, 'filename': src, 'format': 'qcow2'})
+    assert vdi.get_virtual_size() == COMPRESSED_VDI_SIZE
+
+    with opened_image(host, vdi) as path:
+        # XAPI may store the data uncompressed: report it, it changes what the test covers
+        check = assert_image_is_sane(host, path)
+        logging.info(f"Imported image: {check.get('compressed-clusters', 0)} compressed clusters")
+
+    with interrupt_shield() as defer:
+        vbd = vm.connect_vdi(vdi)
+        defer(lambda: vm.disconnect_vdi(vdi) if vdi in vm.vdis else None)
+    dev = f'/dev/{vbd.param_get("device")}'
+    PatternSpan(0, COMPRESSED_DATA_SIZE, pattern_sha256(30, COMPRESSED_DATA_SIZE), seed=30).validate(vm, dev)
+
+def compressed_vdi_export(vm: VM, sr: SR, interrupt_shield: InterruptShield) -> None:
+    """Export a VDI made of compressed clusters, as raw and as QCOW2, and check the result in the dom0."""
+    require_linux_vm(vm)
+    host = sr.pool.master
+    with interrupt_shield() as defer:
+        vdi = sr.create_vdi(virtual_size=COMPRESSED_VDI_SIZE, image_format='qcow2')
+        defer(lambda: vdi.destroy())
+    with interrupt_shield() as defer:
+        vbd = vm.connect_vdi(vdi)
+        defer(lambda: vm.disconnect_vdi(vdi) if vdi in vm.vdis else None)
+    dev = f'/dev/{vbd.param_get("device")}'
+    spans: list[StreamSpan] = [
+        PatternSpan(0, 32 * MiB + 1234),
+        StreamSpan(64 * MiB + 512, 16 * MiB),
+        PatternSpan(COMPRESSED_VDI_SIZE - 32 * MiB, 32 * MiB),
+    ]
+    for seed, span in enumerate(spans, start=40):
+        span.generate(vm, dev, seed=seed)
+    # randstream checksums are not plain sha256: read what the VM sees, to compare with the export
+    expected = [vm.ssh(sha256_cmd(dev, span.position, span.size)).split()[0] for span in spans]
+    for span, checksum in zip(spans, expected):
+        if isinstance(span, PatternSpan):
+            assert checksum == span.checksum
+    vm.disconnect_vdi(vdi)
+    compress_vdi_image(host, vdi)
+
+    with interrupt_shield() as defer:
+        tmpdir = host.ssh('mktemp -d /var/tmp/qcow2-compression-XXXXXX')
+        defer(lambda: host.ssh(f'rm -rf {tmpdir}'))
+    raw = f'{tmpdir}/export.raw'
+    qcow2 = f'{tmpdir}/export.qcow2'
+    host.xe('vdi-export', {'uuid': vdi.uuid, 'filename': raw, 'format': 'raw'})
+    host.xe('vdi-export', {'uuid': vdi.uuid, 'filename': qcow2, 'format': 'qcow2'})
+
+    assert int(host.ssh(f'stat -c %s {raw}')) == COMPRESSED_VDI_SIZE
+    for span, checksum in zip(spans, expected):
+        actual = host.ssh(sha256_cmd(raw, span.position, span.size)).split()[0]
+        assert actual == checksum, f"unexpected raw export content at {span.position} (size {span.size})"
+    assert_image_is_sane(host, qcow2)
+    host.ssh(f'qemu-img compare -f raw -F qcow2 {raw} {qcow2}')
+
+def internal_snapshot_image_scan(sr: SR, interrupt_shield: InterruptShield) -> None:
+    """
+    An image with an internal snapshot is not supported (qcow2_helper refuses it).
+
+    Putting one in the SR must not prevent `sr-scan` from working, nor break the other VDIs.
+    """
+    host = sr.pool.master
+    with interrupt_shield() as defer:
+        other_vdi = sr.create_vdi(virtual_size=COMPRESSED_VDI_SIZE, image_format='qcow2')
+        defer(lambda: other_vdi.destroy())
+
+    vdi = VDI(host.ssh('uuidgen'), sr=sr)
+    path = image_path(vdi)
+    with interrupt_shield() as defer:
+        if is_lvm_sr(vdi):
+            lv_name = path.split('/')[-1]
+            vg = path.split('/')[-2]
+            host.ssh(f'lvcreate -y -n {lv_name} -L {COMPRESSED_VDI_SIZE + 16 * MiB}B {vg}')
+            defer(lambda: host.ssh(f'lvremove -f {path}', check=False))
+        else:
+            defer(lambda: host.ssh(f'rm -f {path}'))
+        defer(lambda: vdi.destroy() if host.xe('vdi-list', {'uuid': vdi.uuid}, minimal=True) else None)
+        with opened_image(host, vdi):
+            create_compressed_image(host, path, COMPRESSED_VDI_SIZE, COMPRESSED_DATA_SIZE, seed=50,
+                                    internal_snapshot=True)
+
+    with opened_image(host, vdi):
+        res = host.ssh(f'/opt/xensource/libexec/qcow2_helper allocated -f {path}', check=False,
+                       simple_output=False)
+        assert res.returncode != 0, "qcow2_helper is expected to refuse an image with an internal snapshot"
+        assert 'internal snapshot' in res.stdout
+
+    # the SR must stay usable, whatever SM decides for the unsupported image
+    sr.scan()
+    assert host.xe('vdi-list', {'uuid': other_vdi.uuid}, minimal=True) == other_vdi.uuid
+    new_vdi = sr.create_vdi(virtual_size=COMPRESSED_VDI_SIZE, image_format='qcow2')
+    new_vdi.destroy()
