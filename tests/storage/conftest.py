@@ -7,6 +7,7 @@ import logging
 from lib import config
 from lib.common import randid
 from lib.host import Host
+from lib.vdi import ImageFormat
 from lib.vm import VM
 from tests.storage import TempLargeDir, install_randstream
 
@@ -19,6 +20,12 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         if "_ext_" in item.path.name:
             items.remove(item)
             items.insert(0, item)
+
+@pytest.fixture()
+def qcow2_only(image_format: ImageFormat) -> None:
+    """Skip the test unless it runs on the QCOW2 image format."""
+    if image_format != 'qcow2':
+        pytest.skip("only relevant for the QCOW2 image format")
 
 @pytest.fixture(scope='module')
 def storage_test_vm(running_unix_vm: VM) -> Generator[VM, None, None]:
