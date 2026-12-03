@@ -973,6 +973,7 @@ s.close()
         rows = [
             {key.lower(): val.strip('"') for key, val in _split_keys(line)}
             for line in raw.strip().splitlines()
+            if line.startswith('NAME=')
         ]
 
         # build children map: kname -> list of child knames
