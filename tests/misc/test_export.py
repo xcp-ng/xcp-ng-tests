@@ -50,6 +50,7 @@ def export_test(host: Host, vm: VM, filepath: str, compress: Literal['none', 'gz
 
 @pytest.mark.small_vm # run on a small VM to test the functions
 @pytest.mark.big_vm # and also on a really big VM ideally to make sure it scales
+@pytest.mark.xfail_on_xcpng_9_0("TBD file command is missing")
 class TestExport:
     def test_export_zstd(self, host: Host, formatted_and_mounted_ext4_disk: str, imported_vm: VM,
                          interrupt_shield: InterruptShield) -> None:
