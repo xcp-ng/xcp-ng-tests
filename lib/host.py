@@ -34,6 +34,7 @@ from lib.network import Network
 from lib.pif import PIF
 from lib.sr import SR
 from lib.tunnel import Tunnel
+from lib.vdi import VDI
 from lib.vlan import VLAN
 from lib.vm import VM
 from lib.xo import xo_server_add, xo_server_remove, xo_servers
@@ -42,12 +43,15 @@ from typing import TYPE_CHECKING, Literal, overload
 
 if TYPE_CHECKING:
     from lib.pool import Pool
-    from lib.vdi import VDI
 
 XAPI_CONF_FILE = '/etc/xapi.conf'
 XAPI_CONF_DIR = '/etc/xapi.conf.d'
 
 CACHED_VM_UUID_KEY = "xcpng_tests.cached_vm_uuid"
+
+# Start of the lines with which xe reports the parameters a command ignored,
+# when given report-ignored-params=warn.
+IGNORED_PARAMETER_PREFIX = 'Ignored parameter: '
 
 
 def host_data(hostname_or_ip: str) -> dict[str, str]:
@@ -95,6 +99,7 @@ class Host:
         self.saved_rollback_id: int | None = None
         self.inventory = self._get_xensource_inventory()
         self._bios_vendor: str | None = None
+        self._can_report_ignored_params: bool | None = None
         self.uuid = self.inventory['INSTALLATION_UUID']
         self.xcp_version = version.parse(self.inventory['PRODUCT_VERSION'])
         self.xcp_version_short = f"{self.xcp_version.major}.{self.xcp_version.minor}"
@@ -172,6 +177,22 @@ class Host:
             suppress_fingerprint_warnings=suppress_fingerprint_warnings, local_dest=local_dest
         )
 
+    @property
+    def can_report_ignored_params(self) -> bool:
+        """Whether xe can report the command-line parameters a command ignored.
+
+        This is the report-ignored-params option of xe, which xe's help
+        mentions when xapi supports it. `xe help`, unlike `xe --help`, is
+        answered by xapi on the host, not by the xe client, so this checks
+        what the server supports.
+
+        Computed on first use rather than in __init__, because xapi may not be
+        ready yet when the Host object is created (see Pool.__init__).
+        """
+        if self._can_report_ignored_params is None:
+            self._can_report_ignored_params = 'report-ignored-params' in self.ssh('xe help')
+        return self._can_report_ignored_params
+
     @overload
     def xe(self, action: str, args: XeParams = ..., *, check: bool = ...,
            simple_output: Literal[True] = ..., minimal: bool = ..., force: bool = ...) -> str:
@@ -200,10 +221,35 @@ class Host:
 
         command: str = f'xe {action}{maybe_param_minimal}{maybe_param_force} ' + \
             ' '.join(stringify(key, value) for key, value in args.items())
+        if not self.can_report_ignored_params:
+            if simple_output:
+                return self.ssh(command, check=check, simple_output=True)
+            else:
+                return self.ssh(command, check=check, simple_output=False)
+
+        # xe reports the ignored parameters on stderr, which ssh mixes into
+        # the output: take the report lines out of it, so that callers get
+        # the same output as without the report.
+        command += ' report-ignored-params=warn'
+        result = self.ssh(command, check=False, simple_output=False)
+        lines = result.stdout.splitlines(keepends=True)
+        ignored = [line[len(IGNORED_PARAMETER_PREFIX):].strip()
+                   for line in lines if line.startswith(IGNORED_PARAMETER_PREFIX)]
+        output = ''.join(line for line in lines if not line.startswith(IGNORED_PARAMETER_PREFIX))
+
+        # A failed command may not have got as far as reading some of its
+        # parameters, so the report only counts for successful ones.
+        if result.returncode != 0:
+            if check:
+                raise commands.SSHCommandFailed(result.returncode, output.strip(), command,
+                                                ssherr=result.ssherr)
+        elif ignored:
+            logging.warning("xe ignored parameter(s) %s in: %s", ", ".join(ignored), command)
+
         if simple_output:
-            return self.ssh(command, check=check, simple_output=True)
+            return output.strip()
         else:
-            return self.ssh(command, check=check, simple_output=False)
+            return commands.SSHResult[str](result.returncode, output, ssherr=result.ssherr)
 
     @overload
     def param_get(self, param_name: str, key: str | None = ...,
@@ -764,24 +810,29 @@ s.close()
             "Can't restore previous state without a package list: no rollback id"
 
         assert isinstance(self.saved_rollback_id, int)
+        saved_packages_list = self.saved_packages_list
+        saved_rollback_id = self.saved_rollback_id
+        # Forget the saved state now, even if the rollback fails below: keeping
+        # it would only make the next yum_save_state() fail as well.
+        self.saved_packages_list = None
+        self.saved_rollback_id = None
 
         repositories = ['xcp-ng-base']
         if self.xcp_version.major == 8:
             # TODO: activate those repositories in xcp-ng 9. For now they are not available.
             repositories += ['xcp-ng-testing', 'xcp-ng-updates']
-        self.ssh(f'{self.package_manager} history rollback'
-                 f' --enablerepo={",".join(repositories)} {self.saved_rollback_id} -y')
+        # An update may have replaced the package of the running kernel, which
+        # yum protects: an empty protected_packages lets the rollback restore it.
+        self.ssh(f'{self.package_manager} history rollback --setopt=protected_packages='
+                 f' --enablerepo={",".join(repositories)} {saved_rollback_id} -y')
         pkgs = self.packages()
-        if self.saved_packages_list != pkgs:
-            missing = [x for x in self.saved_packages_list if x not in set(pkgs)]
-            extra = [x for x in pkgs if x not in set(self.saved_packages_list) and not x.startswith("gpg-pubkey-")]
+        if saved_packages_list != pkgs:
+            missing = [x for x in saved_packages_list if x not in set(pkgs)]
+            extra = [x for x in pkgs if x not in set(saved_packages_list) and not x.startswith("gpg-pubkey-")]
             if missing or extra:
                 raise Exception(
                     "Yum state badly restored. Missing: [%s], extra: [%s]." % (' '.join(missing), ' '.join(extra))
                 )
-        # We can resave a new state after that.
-        self.saved_packages_list = None
-        self.saved_rollback_id = None
 
     def service_started(self, name: str) -> bool:
         return self.ssh(f'systemctl is-active {name}', check=False) == 'active'
@@ -1050,13 +1101,9 @@ s.close()
         return self.ssh('cat /etc/xensource/pool.conf') == 'master'
 
     def local_vm_srs(self) -> list[SR]:
-        srs = []
         sr_uuids = safe_split(self.xe('pbd-list', {'host-uuid': self.uuid, 'params': 'sr-uuid'}, minimal=True))
-        for sr_uuid in sr_uuids:
-            sr = SR(sr_uuid, self.pool)
-            if sr.content_type() == 'user' and not sr.is_shared():
-                srs.append(sr)
-        return srs
+        srs = [SR(sr_uuid, self.pool) for sr_uuid in sr_uuids]
+        return SR.for_vm_disks([sr for sr in srs if not sr.is_shared()])
 
     def main_sr_uuid(self) -> str:
         """ Main SR is the default SR, the first local SR, or a specific SR depending on data.py's DEFAULT_SR. """
@@ -1071,11 +1118,13 @@ s.close()
                                                   'param-name': 'name-label'})
             local_sr_uuids = safe_split(
                 # xe sr-list doesn't support filtering by host UUID!
-                self.xe('sr-list', {'host': hostname, 'content-type': 'user', 'minimal': 'true'}),
+                self.xe('sr-list', {'host': hostname, 'minimal': 'true'}),
                 ','
             )
             # We don't want a SR added by the test, so choose one that already existed
-            pre_existing_local_sr_uuids = sorted(set(self.pool.pre_existing_sr_uuids) & set(local_sr_uuids))
+            pre_existing_local_srs = [SR(sr_uuid, self.pool) for sr_uuid in sorted(local_sr_uuids)
+                                      if sr_uuid in self.pool.pre_existing_sr_uuids]
+            pre_existing_local_sr_uuids = [sr.uuid for sr in SR.for_vm_disks(pre_existing_local_srs)]
             assert pre_existing_local_sr_uuids, (
                 f"DEFAULT_SR=='local' so there must be a pre-existing local SR on host {self}"
             )
