@@ -25,3 +25,14 @@ class Test:
     def test_live_intrapool_migration(self, host: Host, hostA2: Host, vm_on_ext_sr: VM, xfs_sr_on_hostA2: SR,
                                       image_format: ImageFormat) -> None:
         live_storage_migration_then_come_back(vm_on_ext_sr, host, hostA2, xfs_sr_on_hostA2, image_format)
+
+    @pytest.mark.usefixtures("qcow2_only")
+    def test_cold_intrapool_migration_compressed(self, host: Host, hostA2: Host, vm_on_ext_sr: VM,
+                                                 xfs_sr_on_hostA2: SR, image_format: ImageFormat) -> None:
+        cold_migration_then_come_back(vm_on_ext_sr, host, hostA2, xfs_sr_on_hostA2, image_format, compress=True)
+
+    @pytest.mark.usefixtures("qcow2_only")
+    def test_live_intrapool_migration_compressed(self, host: Host, hostA2: Host, vm_on_ext_sr: VM,
+                                                 xfs_sr_on_hostA2: SR, image_format: ImageFormat) -> None:
+        live_storage_migration_then_come_back(vm_on_ext_sr, host, hostA2, xfs_sr_on_hostA2, image_format,
+                                              compress=True)
