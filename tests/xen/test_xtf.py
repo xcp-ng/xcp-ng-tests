@@ -29,19 +29,21 @@ class TestXtf:
 
     def _extract_skipped_tests(self, output: str) -> list[str]:
         skipped_tests = []
-        for line in output.splitlines():
+        # Make sure we only check the test results (in case the xtf-runner ran in verbose mode)
+        *_, results = output.split("\nCombined test results:\n")
+        for line in results.splitlines():
             if line.endswith(' SKIP'):
                 skipped_tests.append(line.split()[0])
         return skipped_tests
 
     def test_self(self, host: Host, xtf_runner: str) -> None:
         logging.info("Running selftest...")
-        host.ssh(f'{xtf_runner} selftest -q --host')
+        host.ssh(f'{xtf_runner} selftest --host')
 
     def test_all(self, host: Host, xtf_runner: str) -> None:
         logging.info("Running tests...")
         try:
-            host.ssh(f'{xtf_runner} -aqq --host')
+            host.ssh(f'{xtf_runner} -a --host')
         except SSHCommandFailed as e:
             if e.returncode == 3: # 3 means there were skipped tests
                 # Check that the skipped tests belong to the list of common expected skips
