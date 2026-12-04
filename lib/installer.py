@@ -341,7 +341,7 @@ def monitor_install(installer: InstallerVM) -> None:
     wait_tracker = LogLineWaitTracker()
 
     logging.info("Get the PID of the installer")
-    _, stdout, stderr = installer.ssh_client.exec_command("pgrep -f -n 'python /opt/xensource/installer/init'")
+    _, stdout, stderr = installer.ssh_client.exec_command("pgrep -f -n 'python.? /opt/xensource/installer/init'")
     pid_string = stdout.read().decode().strip()
     assert stdout.channel.recv_exit_status() == 0, stderr.read().decode()
     assert pid_string, "pgrep returned empty PID"
