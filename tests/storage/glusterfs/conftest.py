@@ -255,11 +255,13 @@ def glusterfs_sr(
     pool_with_glusterfs: Pool,
     gluster_volume_started: None,
     glusterfs_device_config: dict[str, str],
-    _glusterfs_config: GlusterFsConfig
+    _glusterfs_config: GlusterFsConfig,
+    image_format: ImageFormat,
 ) -> Generator[SR, None, None]:
     """ A GlusterFS SR on first host. """
     # Create the SR
-    sr = host.sr_create('glusterfs', "GlusterFS-SR-test", glusterfs_device_config, shared=True)
+    sr = host.sr_create('glusterfs', "GlusterFS-SR-test",
+                        glusterfs_device_config | {'preferred-image-formats': image_format}, shared=True)
     yield sr
     # teardown
     try:
