@@ -1,9 +1,11 @@
 import pytest
 
 import logging
+import ssl
+import xmlrpc.client
 from uuid import uuid4
 
-from data import ISO_IMAGES, NETWORKS
+from data import HOST_DEFAULT_PASSWORD, ISO_IMAGES, NETWORKS
 from lib import commands, installer, pxe
 from lib.common import InterruptShield, wait_for
 from lib.installer import AnswerFile, InstallerVM
@@ -11,7 +13,7 @@ from lib.pool import Pool
 from lib.vdi import VDI
 from lib.vm import VM
 
-from typing import Generator
+from typing import Any, Generator
 
 assert "MGMT" in NETWORKS
 
@@ -21,6 +23,38 @@ assert "MGMT" in NETWORKS
 #   ssh server in the installed host version (7.x and earlier reject current
 #   ssh-rsa keys, a public ssh-ed25519 key listed in TEST_SSH_PUBKEY should be
 #   there)
+
+def xapi_enable_ssh(ip: str) -> bool:
+    """
+    Enable SSH on the host with XAPI's host.enable_ssh: False while XAPI isn't ready, to retry.
+
+    In SSH auto mode (xapi >= 25.27, on by default in XCP-ng 9), xapi-ssh-monitor stops sshd while
+    XAPI is healthy. host.enable_ssh starts sshd, and turns the auto mode off for good. XAPI before
+    25.21 doesn't know the call, and doesn't stop sshd.
+    """
+    # The host certificate is self-signed
+    context = ssl.create_default_context()
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    # Any: XAPI calls return dicts, which the proxy's typing doesn't know
+    api: Any = xmlrpc.client.ServerProxy(f"https://{ip}/", context=context)
+    try:
+        login = api.session.login_with_password("root", HOST_DEFAULT_PASSWORD, "1.0", "xcp-ng-tests")
+        if login["Status"] != "Success":
+            logging.debug("XAPI login failed: %s", login["ErrorDescription"])
+            return False
+        session = login["Value"]
+        try:
+            host, = api.host.get_all(session)["Value"]
+            result = api.host.enable_ssh(session, host)
+        finally:
+            api.session.logout(session)
+    except (OSError, xmlrpc.client.ProtocolError) as e:
+        logging.debug("XAPI not reachable: %s", e)
+        return False
+    if result["Status"] == "Success" or result["ErrorDescription"][0] == "MESSAGE_METHOD_UNKNOWN":
+        return True
+    raise AssertionError(f"host.enable_ssh failed: {result['ErrorDescription']}")
 
 @pytest.fixture
 def helper_vm_with_plugged_disk(running_vm: VM, create_vms: list[VM]) -> Generator[VM, None, None]:
@@ -47,6 +81,7 @@ class TestNested:
     @pytest.mark.parametrize("local_sr", ("nosr", "ext", "lvm"))
     @pytest.mark.parametrize("package_source", ("iso", "net"))
     @pytest.mark.parametrize("iso_version", (
+        "90nightly",
         "83nightly", "830net",
         "830",
         "82nightly",
@@ -92,7 +127,7 @@ class TestNested:
              "net": {"TAG": "source", "type": "url",
                      "CONTENTS": ISO_IMAGES[iso_version].get("net-url")},  # type: ignore
              }[package_source],
-            {"TAG": "admin-interface", "name": "eth0", "proto": "dhcp"},
+            {"TAG": "admin-interface", "name": "ens4" if iso_version.startswith("9") else "eth0", "proto": "dhcp"},
             {"TAG": "primary-disk",
              "guest-storage": "no" if local_sr == "nosr" else "yes",
              "CONTENTS": system_disks_names[0]},
@@ -106,6 +141,7 @@ class TestNested:
     @pytest.mark.parametrize("package_source", ("iso", "net"))
     @pytest.mark.parametrize("machine", ("host1", "host2"))
     @pytest.mark.parametrize("version", (
+        "90nightly",
         "83nightly", "830net",
         "830",
         "82nightly",
@@ -155,6 +191,7 @@ class TestNested:
         else:
             expected_rel_id = split_mode[-1]
         expected_rel = {
+            "90nightly": "8.99.0",
             "83nightly": "8.3.0",
             "830net": "8.3.0",
             "830": "8.3.0",
@@ -198,6 +235,8 @@ class TestNested:
         host_vm.ip = ips[0]
         ip = host_vm.ip
 
+        wait_for(lambda: xapi_enable_ssh(ip), "Wait for XAPI to enable SSH on Host VM",
+                 retry_delay_secs=5, timeout_secs=10 * 60)
         wait_for(
             lambda: commands.local_cmd(
                 ["nc", "-zw5", ip, "22"], check=False).returncode == 0,
@@ -205,8 +244,9 @@ class TestNested:
 
         logging.info("Checking installed version (expecting %r %r)",
                      expected_dist, expected_rel)
-        lsb_dist = commands.ssh(ip, "lsb_release -si")
-        lsb_rel = commands.ssh(ip, "lsb_release -sr")
+        # What lsb_release -si/-sr gives, without it (missing in XCP-ng 9)
+        name, lsb_rel = commands.ssh(ip, '. /etc/os-release && echo "$NAME" && echo "$VERSION"').splitlines()
+        lsb_dist = name.replace(" ", "")
         assert (lsb_dist, lsb_rel) == (expected_dist, expected_rel)
 
         # pool master must be reachable here
@@ -215,7 +255,7 @@ class TestNested:
         # Master should be available now that the pool is instanciated
         assert pool.master.is_enabled()
 
-        if lsb_rel in ["8.2.1", "8.3.0", "8.4.0"]:
+        if lsb_rel in ["8.2.1", "8.3.0", "8.4.0", "8.99.0"]:
             SERVICES = ["control-domain-params-init",
                         "network-init",
                         "storage-init",
@@ -287,6 +327,7 @@ class TestNested:
     @pytest.mark.parametrize("package_source", ("iso", "net"))
     @pytest.mark.parametrize("machine", ("host1", "host2"))
     @pytest.mark.parametrize("version", (
+        "90nightly",
         "83nightly", "830net",
         "830",
         "82nightly",
@@ -311,6 +352,7 @@ class TestNested:
     @pytest.mark.parametrize("package_source", ("iso", "net"))
     @pytest.mark.parametrize("machine", ("host1", "host2"))
     @pytest.mark.parametrize(("orig_version", "iso_version"), [
+        ("90nightly", "90nightly"),
         ("83nightly", "83nightly"),
         ("830", "83nightly"),
         ("821.1", "83nightly"),
@@ -347,6 +389,7 @@ class TestNested:
     @pytest.mark.parametrize("package_source", ("iso", "net"))
     @pytest.mark.parametrize("machine", ("host1", "host2"))
     @pytest.mark.parametrize("mode", (
+        "90nightly-90nightly",
         "83nightly-83nightly",
         "830-83nightly",
         "821.1-83nightly",
@@ -372,6 +415,7 @@ class TestNested:
     @pytest.mark.parametrize("local_sr", ("nosr", "ext", "lvm"))
     @pytest.mark.parametrize("package_source", ("iso", "net"))
     @pytest.mark.parametrize(("orig_version", "iso_version"), [
+        ("90nightly-90nightly", "90nightly"),
         ("83nightly-83nightly", "83nightly"),
         ("830-83nightly", "83nightly"),
         ("821.1-83nightly", "83nightly"),
@@ -402,6 +446,7 @@ class TestNested:
     @pytest.mark.parametrize("local_sr", ("nosr", "ext", "lvm"))
     @pytest.mark.parametrize("package_source", ("iso", "net"))
     @pytest.mark.parametrize("mode", (
+        "90nightly-90nightly-90nightly",
         "83nightly-83nightly-83nightly",
         "830-83nightly-83nightly",
         "821.1-83nightly-83nightly",

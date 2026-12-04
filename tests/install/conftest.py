@@ -309,8 +309,20 @@ def maybe_remastered_iso(host: Host, create_vms: list[VM], uploaded_iso: str) ->
 
 @pytest.fixture
 def system_disks_names(request: pytest.FixtureRequest) -> tuple[str, ...]:
+    """
+    Names of the disks to install on, as the answer file gives them.
+
+    In UEFI, the disks are namespaces of one NVMe controller. From Linux 6.12 (XCP-ng 9), the
+    namespaces are scanned in parallel and nvme0n1 can be the second disk: name the first one by
+    its udev link, which holds its nsid. Older udev doesn't have that link, but there the scan is
+    in nsid order.
+    """
     firmware = request.getfixturevalue("firmware")
-    main_disk = {"uefi": "nvme0n1", "bios": "sda"}[firmware]
+    iso_version = request.getfixturevalue("iso_version")
+    if firmware == "uefi" and iso_version.startswith("9"):
+        main_disk = "disk/by-id/nvme-QEMU_NVMe_Ctrl_nvme0_1"
+    else:
+        main_disk = {"uefi": "nvme0n1", "bios": "sda"}[firmware]
     return (main_disk,)
 
 
