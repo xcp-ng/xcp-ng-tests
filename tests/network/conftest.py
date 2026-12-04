@@ -63,6 +63,7 @@ def hosts_with_traffic_rules(hosts_with_xo: list[Host]) -> Generator[list[Host],
         pytest.fail("This test requires XO with sdn-controller plugin")
     if not plugins[0].loaded:
         pytest.fail("This test requires XO with sdn-controller plugin loaded")
+    logging.info(f"version: XO sdn-controller {plugins[0].version}")
     if minimal > Evr.parse(plugins[0].version):
         pytest.fail(f"This test requires XO with at least sdn-controller version {minimal}")
 
@@ -78,7 +79,9 @@ def hosts_with_traffic_rules(hosts_with_xo: list[Host]) -> Generator[list[Host],
             'args:packages': 'xcp-ng-xapi-plugins',
         }, minimal=True))
 
-        return minimal <= Evr.parse(packages.get('xcp-ng-xapi-plugins', ''))
+        named_version = packages.get('xcp-ng-xapi-plugins', '')
+        logging.info(f"version: {named_version} ({host.name()})")
+        return minimal <= Evr.parse(named_version)
 
     hosts = list(filter(host_with_xcp_ng_xapi_plugins, hosts))
     if len(hosts) == 0:
