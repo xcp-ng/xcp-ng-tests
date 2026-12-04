@@ -626,11 +626,11 @@ def cmd_fragment(args: argparse.Namespace) -> Dict[str, Any]:
     return {'written': len(offsets), 'errors': errors}
 
 def cmd_fragmented_read(args: argparse.Namespace) -> Dict[str, Any]:
-    """Read back what cmd_fragment wrote, in reads of the max block size, --depth of them in flight."""
+    """Read back what cmd_fragment wrote --passes times, in reads of --size, --depth in flight."""
     c = Nbd(args.socket)
     c.handshake()
-    size = c.block_sizes[2]
-    offsets = list(range(0, args.length, size))
+    size = args.size or c.block_sizes[2]
+    offsets = list(range(0, args.length, size)) * args.passes
     pending: Dict[int, int] = {}  # handle -> offset
     errors = []
     mismatches = []
@@ -994,6 +994,8 @@ def main() -> None:
     parser.add_argument('--secs', type=float, default=3)
     parser.add_argument('--stride', type=int, default=SECTOR)
     parser.add_argument('--depth', type=int, default=8)
+    parser.add_argument('--size', type=int, default=0, help="fragmented-read: 0 for the max block size")
+    parser.add_argument('--passes', type=int, default=1)
     args = parser.parse_args()
     print(json.dumps(COMMANDS[args.command](args)))
     sys.stdout.flush()

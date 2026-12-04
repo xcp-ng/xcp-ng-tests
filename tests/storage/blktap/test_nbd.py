@@ -25,6 +25,10 @@ if TYPE_CHECKING:
 IMAGE_SIZE = 100 * MiB
 # the block sizes announced by tapdisk: min, preferred, max
 BLOCK_SIZES = [512, 4096, 2 * MiB]
+# the max request accepted, above the announced one: the default max of the protocol
+MAX_REQUEST = 32 * MiB
+# the buffers of the requests of a client
+CLIENT_MAX_BUFFERS = 32 * MiB
 NBD_REP_ACK = 1
 # fixed newstyle and no zeroes
 NBD_GLOBAL_FLAGS = 3
@@ -314,15 +318,16 @@ def test_nbd_invalid_request(nbd_client: NbdClient, case: str) -> None:
 @pytest.mark.parametrize('image', ['qcow2'], indirect=True)
 @pytest.mark.parametrize('handshake', ['go', 'go-without-block-size', 'export-name'])
 def test_nbd_max_request_size(nbd_client: NbdClient, handshake: str) -> None:
-    """A read of the max block size is served, a larger one closes the connection, whatever the handshake."""
+    """Reads up to 32 MiB are served, a larger one closes the connection, whatever the handshake."""
     # a client that didn't ask for the block sizes may assume the default max of the protocol,
-    # 32 MiB: tapdisk only accepts 2 MiB anyway
-    result = nbd_client.run('read-size', handshake=handshake, length=BLOCK_SIZES[2])
-    assert result == {'outcome': 'read', 'length': BLOCK_SIZES[2]}, \
-        f"a read of the max block size got the outcome {result}"
-    result = nbd_client.run('read-size', handshake=handshake, length=BLOCK_SIZES[2] + 512)
+    # 32 MiB: tapdisk accepts it, above the 2 MiB announced
+    for length in (BLOCK_SIZES[2], MAX_REQUEST):
+        result = nbd_client.run('read-size', handshake=handshake, length=length)
+        assert result == {'outcome': 'read', 'length': length}, \
+            f"a read of {length} bytes got the outcome {result}"
+    result = nbd_client.run('read-size', handshake=handshake, length=MAX_REQUEST + 512)
     assert result['outcome'] == 'closed', \
-        f"a read larger than the max block size got the outcome {result}"
+        f"a read larger than {MAX_REQUEST} bytes got the outcome {result}"
 
 # The region written every other piece: as many reads of the max block size as a client keeps
 # in flight
@@ -358,6 +363,51 @@ def test_nbd_fragmented_read(nbd_client: NbdClient, stride: int, clients: int) -
             f"client {i}: reads got wrong data: {result['mismatches']}"
         logging.info("client %d: %d reads of %d bytes in %s s",
                      i, result['reads'], BLOCK_SIZES[2], result['secs'])
+
+def tapdisk_peak_memory(nbd_client: NbdClient) -> int:
+    """The peak resident memory of the tapdisk of nbd_client, in bytes."""
+    return int(nbd_client.host.ssh(f"awk '/^VmHWM:/ {{print $2}}' /proc/{nbd_client.pid}/status")) * 1024
+
+# The region written every other sector, read in requests of the max accepted
+MAX_REQUEST_LENGTH = 2 * MAX_REQUEST
+# What the tapdisk may allocate besides the buffers of the requests during the reads, on a VHD
+PEAK_MEMORY_MARGIN = 8 * MiB
+
+@pytest.mark.no_vm
+@pytest.mark.parametrize('image', ['qcow2', 'vhd'], indirect=True)
+@pytest.mark.parametrize('clients', [1, 4])
+def test_nbd_max_request_pipelined(nbd_client: NbdClient, image: str, clients: int) -> None:
+    """Reads of 32 MiB, 4 in flight per client, on a fragmented image: served within 32 MiB of buffers per client."""
+    # Without a limit, the 4 requests in flight of a client would be 128 MiB of buffers. With it,
+    # a request of 32 MiB waits for the previous one to complete.
+    result = nbd_client.run('fragment', stride=512, length=MAX_REQUEST_LENGTH)
+    assert result['errors'] == 0, \
+        f"{result['errors']} of the {result['written']} writes of a sector failed"
+
+    peak = tapdisk_peak_memory(nbd_client)
+    readers = [nbd_client.start('fragmented-read', stride=512, length=MAX_REQUEST_LENGTH,
+                                size=MAX_REQUEST, passes=2, depth=8)
+               for _ in range(clients)]
+    for i, reader in enumerate(readers):
+        result = reader.wait()
+        assert not result['timeout'], \
+            f"client {i}: no reply in 30 s to the reads at {result['pending']}"
+        assert result['errors'] == [], \
+            f"client {i}: reads failed: {result['errors']}"
+        assert result['mismatches'] == [], \
+            f"client {i}: reads got wrong data: {result['mismatches']}"
+        logging.info("client %d: %d reads of %d bytes in %s s",
+                     i, result['reads'], MAX_REQUEST, result['secs'])
+
+    growth = tapdisk_peak_memory(nbd_client) - peak
+    logging.info("peak memory of the tapdisk grown by %d MiB", growth // MiB)
+    # The QCOW2 driver adds the stacks of its coroutines, 1 MiB each, one per part of 256 KiB in
+    # flight and kept in a pool: only the VHD driver shows the buffers of the requests alone.
+    if not image.startswith('vhd:'):
+        return
+    assert growth <= clients * CLIENT_MAX_BUFFERS + PEAK_MEMORY_MARGIN, \
+        f"the peak memory of the tapdisk grew by {growth // MiB} MiB with {clients} clients, " \
+        f"above {CLIENT_MAX_BUFFERS // MiB} MiB of buffers per client"
 
 @pytest.mark.no_vm
 @pytest.mark.parametrize('image', ['qcow2', 'vhd'], indirect=True)
