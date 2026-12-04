@@ -1,18 +1,19 @@
 import pytest
 
 import logging
+import ssl
+import xmlrpc.client
 from uuid import uuid4
 
-from data import ISO_IMAGES, NETWORKS
+from data import HOST_DEFAULT_PASSWORD, ISO_IMAGES, NETWORKS
 from lib import commands, installer, pxe
-from lib.common import safe_split, wait_for
-from lib.installer import AnswerFile
-from lib.pif import PIF
+from lib.common import InterruptShield, wait_for
+from lib.installer import AnswerFile, InstallerVM
 from lib.pool import Pool
 from lib.vdi import VDI
 from lib.vm import VM
 
-from typing import Generator
+from typing import Any, Generator
 
 assert "MGMT" in NETWORKS
 
@@ -22,6 +23,38 @@ assert "MGMT" in NETWORKS
 #   ssh server in the installed host version (7.x and earlier reject current
 #   ssh-rsa keys, a public ssh-ed25519 key listed in TEST_SSH_PUBKEY should be
 #   there)
+
+def xapi_enable_ssh(ip: str) -> bool:
+    """
+    Enable SSH on the host with XAPI's host.enable_ssh: False while XAPI isn't ready, to retry.
+
+    In SSH auto mode (xapi >= 25.27, on by default in XCP-ng 9), xapi-ssh-monitor stops sshd while
+    XAPI is healthy. host.enable_ssh starts sshd, and turns the auto mode off for good. XAPI before
+    25.21 doesn't know the call, and doesn't stop sshd.
+    """
+    # The host certificate is self-signed
+    context = ssl.create_default_context()
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    # Any: XAPI calls return dicts, which the proxy's typing doesn't know
+    api: Any = xmlrpc.client.ServerProxy(f"https://{ip}/", context=context)
+    try:
+        login = api.session.login_with_password("root", HOST_DEFAULT_PASSWORD, "1.0", "xcp-ng-tests")
+        if login["Status"] != "Success":
+            logging.debug("XAPI login failed: %s", login["ErrorDescription"])
+            return False
+        session = login["Value"]
+        try:
+            host, = api.host.get_all(session)["Value"]
+            result = api.host.enable_ssh(session, host)
+        finally:
+            api.session.logout(session)
+    except (OSError, xmlrpc.client.ProtocolError) as e:
+        logging.debug("XAPI not reachable: %s", e)
+        return False
+    if result["Status"] == "Success" or result["ErrorDescription"][0] == "MESSAGE_METHOD_UNKNOWN":
+        return True
+    raise AssertionError(f"host.enable_ssh failed: {result['ErrorDescription']}")
 
 @pytest.fixture
 def helper_vm_with_plugged_disk(running_vm: VM, create_vms: list[VM]) -> Generator[VM, None, None]:
@@ -48,6 +81,7 @@ class TestNested:
     @pytest.mark.parametrize("local_sr", ("nosr", "ext", "lvm"))
     @pytest.mark.parametrize("package_source", ("iso", "net"))
     @pytest.mark.parametrize("iso_version", (
+        "90nightly",
         "83nightly", "830net",
         "830",
         "82nightly",
@@ -91,24 +125,23 @@ class TestNested:
         .top_append(
             {"iso": {"TAG": "source", "type": "local"},
              "net": {"TAG": "source", "type": "url",
-                     "CONTENTS": ISO_IMAGES[iso_version]['net-url']},  # type: ignore
+                     "CONTENTS": ISO_IMAGES[iso_version].get("net-url")},  # type: ignore
              }[package_source],
-            {"TAG": "admin-interface", "name": "eth0", "proto": "dhcp"},
+            {"TAG": "admin-interface", "name": "ens4" if iso_version.startswith("9") else "eth0", "proto": "dhcp"},
             {"TAG": "primary-disk",
              "guest-storage": "no" if local_sr == "nosr" else "yes",
              "CONTENTS": system_disks_names[0]},
         ))
-    def test_install(self, vm_booted_with_installer: VM, system_disks_names: list[str],
+    def test_install(self, vm_booted_with_installer: InstallerVM, system_disks_names: list[str],
                      firmware: str, iso_version: str, package_source: str, local_sr: str) -> None:
-        host_vm = vm_booted_with_installer
-        assert host_vm.ip is not None
-        installer.monitor_install(ip=host_vm.ip)
+        installer.monitor_install(vm_booted_with_installer)
 
     @pytest.mark.usefixtures("xcpng_chained")
     @pytest.mark.parametrize("local_sr", ("nosr", "ext", "lvm"))
     @pytest.mark.parametrize("package_source", ("iso", "net"))
     @pytest.mark.parametrize("machine", ("host1", "host2"))
     @pytest.mark.parametrize("version", (
+        "90nightly",
         "83nightly", "830net",
         "830",
         "82nightly",
@@ -142,7 +175,7 @@ class TestNested:
         finally:
             helper_vm.ssh("umount /dev/xvdb1")
 
-    def _test_firstboot(self, create_vms: list[VM], mode: str, *,
+    def _test_firstboot(self, create_vms: list[VM], interrupt_shield: InterruptShield, mode: str, *,
                         machine: str = 'DEFAULT', is_restore: bool = False) -> None:
         host_vm = create_vms[0]
         vif = host_vm.vifs()[0]
@@ -158,6 +191,7 @@ class TestNested:
         else:
             expected_rel_id = split_mode[-1]
         expected_rel = {
+            "90nightly": "8.99.0",
             "83nightly": "8.3.0",
             "830net": "8.3.0",
             "830": "8.3.0",
@@ -181,120 +215,119 @@ class TestNested:
         else:
             expected_dist = "XCP-ng"
 
-        try:
+        def cleanup() -> None:
+            if not host_vm.is_halted():
+                host_vm.shutdown(force=True)
+
+        with interrupt_shield() as defer:
+            # Registered first: covers a failed start too
+            defer(cleanup)
             host_vm.start()
-            wait_for(host_vm.is_running, "Wait for host VM running")
+        wait_for(host_vm.is_running, "Wait for host VM running")
 
-            # catch host-vm IP address
-            wait_for(lambda: pxe.arp_addresses_for(mac_address),
-                     "Wait for DHCP server to see Host VM in ARP tables",
-                     timeout_secs=10 * 60)
-            ips = pxe.arp_addresses_for(mac_address)
-            logging.info("Host VM has IPs %s", ips)
-            assert len(ips) == 1
-            host_vm.ip = ips[0]
-            ip = host_vm.ip
+        # catch host-vm IP address
+        wait_for(lambda: pxe.arp_addresses_for(mac_address),
+                 "Wait for DHCP server to see Host VM in ARP tables",
+                 timeout_secs=10 * 60)
+        ips = pxe.arp_addresses_for(mac_address)
+        logging.info("Host VM has IPs %s", ips)
+        assert len(ips) == 1
+        host_vm.ip = ips[0]
+        ip = host_vm.ip
 
-            wait_for(
-                lambda: commands.local_cmd(
-                    ["nc", "-zw5", ip, "22"], check=False).returncode == 0,
-                "Wait for ssh back up on Host VM", retry_delay_secs=5, timeout_secs=4 * 60)
+        wait_for(lambda: xapi_enable_ssh(ip), "Wait for XAPI to enable SSH on Host VM",
+                 retry_delay_secs=5, timeout_secs=10 * 60)
+        wait_for(
+            lambda: commands.local_cmd(
+                ["nc", "-zw5", ip, "22"], check=False).returncode == 0,
+            "Wait for ssh back up on Host VM", retry_delay_secs=5, timeout_secs=4 * 60)
 
-            logging.info("Checking installed version (expecting %r %r)",
-                         expected_dist, expected_rel)
-            lsb_dist = commands.ssh(ip, "lsb_release -si")
-            lsb_rel = commands.ssh(ip, "lsb_release -sr")
-            assert (lsb_dist, lsb_rel) == (expected_dist, expected_rel)
+        logging.info("Checking installed version (expecting %r %r)",
+                     expected_dist, expected_rel)
+        # What lsb_release -si/-sr gives, without it (missing in XCP-ng 9)
+        name, lsb_rel = commands.ssh(ip, '. /etc/os-release && echo "$NAME" && echo "$VERSION"').splitlines()
+        lsb_dist = name.replace(" ", "")
+        assert (lsb_dist, lsb_rel) == (expected_dist, expected_rel)
 
-            # pool master must be reachable here
-            pool = Pool(ip)
+        # pool master must be reachable here
+        pool = Pool(ip)
 
-            # Master should be available now that the pool is instanciated
-            assert pool.master.is_enabled()
+        # Master should be available now that the pool is instanciated
+        assert pool.master.is_enabled()
 
-            if lsb_rel in ["8.2.1", "8.3.0", "8.4.0"]:
-                SERVICES = ["control-domain-params-init",
-                            "network-init",
-                            "storage-init",
-                            "generate-iscsi-iqn",
-                            "create-guest-templates",
-                            ]
-                STAMPS_DIR = "/var/lib/misc"
-                STAMPS = [f"ran-{service}" for service in SERVICES]
-            elif lsb_rel in ["7.0.0-125380c", "7.5.0", "7.6.0", "8.0.0", "8.1.0"]:
-                SERVICES = ["xs-firstboot"]
-                STAMPS_DIR = "/etc/firstboot.d/state"
-                STAMPS = [
-                    "10-prepare-storage",
-                    "15-set-default-storage",
-                    "20-udev-storage",
-                    "25-multipath",
-                    "40-generate-iscsi-iqn",
-                    "50-prepare-control-domain-params",
-                    "60-upgrade-likewise-to-pbis",
-                    "90-flush-pool-db",
-                    "95-legacy-logrotate",
-                    "99-remove-firstboot-flag",
+        if lsb_rel in ["8.2.1", "8.3.0", "8.4.0", "8.99.0"]:
+            SERVICES = ["control-domain-params-init",
+                        "network-init",
+                        "storage-init",
+                        "generate-iscsi-iqn",
+                        "create-guest-templates",
+                        ]
+            STAMPS_DIR = "/var/lib/misc"
+            STAMPS = [f"ran-{service}" for service in SERVICES]
+        elif lsb_rel in ["7.0.0-125380c", "7.5.0", "7.6.0", "8.0.0", "8.1.0"]:
+            SERVICES = ["xs-firstboot"]
+            STAMPS_DIR = "/etc/firstboot.d/state"
+            STAMPS = [
+                "10-prepare-storage",
+                "15-set-default-storage",
+                "20-udev-storage",
+                "25-multipath",
+                "40-generate-iscsi-iqn",
+                "50-prepare-control-domain-params",
+                "60-upgrade-likewise-to-pbis",
+                "90-flush-pool-db",
+                "95-legacy-logrotate",
+                "99-remove-firstboot-flag",
+            ]
+            if lsb_rel in ["7.0.0-125380c"]:
+                STAMPS += [
+                    "61-regenerate-old-templates",
                 ]
-                if lsb_rel in ["7.0.0-125380c"]:
-                    STAMPS += [
-                        "61-regenerate-old-templates",
-                    ]
-                if lsb_rel in ["7.5.0", "7.6.0", "8.0.0", "8.1.0"]:
-                    STAMPS += [
-                        "05-prepare-networking",
-                        "60-import-keys",
-                        "62-create-guest-templates",
-                    ]
-                if lsb_rel in ["8.0.0", "8.1.0"]:
-                    STAMPS += [
-                        "80-common-criteria",
-                    ]
-            else:
-                raise AssertionError(f"Unhandled LSB release {lsb_rel!r}")
-            # check for firstboot issues
-            # FIXME: flaky, must check logs extraction on failure
-            stamp = ''
-            try:
-                for stamp in sorted(STAMPS):
-                    wait_for(lambda: pool.master.ssh(f'test -e {STAMPS_DIR}/{stamp}',
-                                                     check=False, simple_output=False,
-                                                     ).returncode == 0,
-                             f"Wait for {stamp} stamp")
-            except TimeoutError:
-                logging.warning("investigating lack of %s service stamp", stamp)
-                for service in SERVICES:
-                    out = pool.master.ssh(f'systemctl status {service}', check=False)
-                    logging.warning("service status: %s", out)
-                    out = pool.master.ssh(f'grep -r {service} /var/log', check=False)
-                    logging.warning("in logs: %s", out)
-                raise
-
-            logging.info("Powering off pool master")
-
-            # use "poweroff" because "reboot" would cause ARP and
-            # SSH to be checked before host is down, and require
-            # ssh retries
-            pool.master.ssh("nohup sh -c 'sleep 2 && poweroff' >/dev/null 2>&1 &")
-
-            wait_for(host_vm.is_halted, "Wait for host VM halted")
-
-        except Exception as e:
-            logging.critical("caught exception %s", e)
-            # wait_for(lambda: False, 'Wait "forever"', timeout_secs=100 * 60)
-            host_vm.shutdown(force=True)
+            if lsb_rel in ["7.5.0", "7.6.0", "8.0.0", "8.1.0"]:
+                STAMPS += [
+                    "05-prepare-networking",
+                    "60-import-keys",
+                    "62-create-guest-templates",
+                ]
+            if lsb_rel in ["8.0.0", "8.1.0"]:
+                STAMPS += [
+                    "80-common-criteria",
+                ]
+        else:
+            raise AssertionError(f"Unhandled LSB release {lsb_rel!r}")
+        # check for firstboot issues
+        # FIXME: flaky, must check logs extraction on failure
+        stamp = ''
+        try:
+            for stamp in sorted(STAMPS):
+                wait_for(lambda: pool.master.ssh(f'test -e {STAMPS_DIR}/{stamp}',
+                                                 check=False, simple_output=False,
+                                                 ).returncode == 0,
+                         f"Wait for {stamp} stamp")
+        except TimeoutError:
+            logging.warning("investigating lack of %s service stamp", stamp)
+            for service in SERVICES:
+                out = pool.master.ssh(f'systemctl status {service}', check=False)
+                logging.warning("service status: %s", out)
+                out = pool.master.ssh(f'grep -r {service} /var/log', check=False)
+                logging.warning("in logs: %s", out)
             raise
-        except KeyboardInterrupt:
-            logging.warning("keyboard interrupt")
-            # wait_for(lambda: False, 'Wait "forever"', timeout_secs=100 * 60)
-            host_vm.shutdown(force=True)
-            raise
+
+        logging.info("Powering off pool master")
+
+        # use "poweroff" because "reboot" would cause ARP and
+        # SSH to be checked before host is down, and require
+        # ssh retries
+        pool.master.ssh("nohup sh -c 'sleep 2 && poweroff' >/dev/null 2>&1 &")
+
+        wait_for(host_vm.is_halted, "Wait for host VM halted")
 
     @pytest.mark.usefixtures("xcpng_chained")
     @pytest.mark.parametrize("local_sr", ("nosr", "ext", "lvm"))
     @pytest.mark.parametrize("package_source", ("iso", "net"))
     @pytest.mark.parametrize("machine", ("host1", "host2"))
     @pytest.mark.parametrize("version", (
+        "90nightly",
         "83nightly", "830net",
         "830",
         "82nightly",
@@ -310,15 +343,16 @@ class TestNested:
             dict(vm="vm1",
                  image_test=("TestNested::test_tune_firstboot"
                              f"[None-{firmware}-{version}-{machine}-{package_source}-{local_sr}]"))])
-    def test_boot_inst(self, create_vms: list[VM],
+    def test_boot_inst(self, create_vms: list[VM], interrupt_shield: InterruptShield,
                        firmware: str, version: str, machine: str, package_source: str, local_sr: str) -> None:
-        self._test_firstboot(create_vms, version, machine=machine)
+        self._test_firstboot(create_vms, interrupt_shield, version, machine=machine)
 
     @pytest.mark.usefixtures("xcpng_chained")
     @pytest.mark.parametrize("local_sr", ("nosr", "ext", "lvm"))
     @pytest.mark.parametrize("package_source", ("iso", "net"))
     @pytest.mark.parametrize("machine", ("host1", "host2"))
     @pytest.mark.parametrize(("orig_version", "iso_version"), [
+        ("90nightly", "90nightly"),
         ("83nightly", "83nightly"),
         ("830", "83nightly"),
         ("821.1", "83nightly"),
@@ -340,23 +374,22 @@ class TestNested:
         lambda system_disks_names, package_source, iso_version: AnswerFile("UPGRADE").top_append(
             {"iso": {"TAG": "source", "type": "local"},
              "net": {"TAG": "source", "type": "url",
-                     "CONTENTS": ISO_IMAGES[iso_version]['net-url']},  # type: ignore
+                     "CONTENTS": ISO_IMAGES[iso_version].get('net-url')},  # type: ignore
              }[package_source],
             {"TAG": "existing-installation",
              "CONTENTS": system_disks_names[0]},
         ))
-    def test_upgrade(self, vm_booted_with_installer: VM, system_disks_names: list[str],
+    def test_upgrade(self, vm_booted_with_installer: InstallerVM, system_disks_names: list[str],
                      firmware: str, orig_version: str, iso_version: str, machine: str,
                      package_source: str, local_sr: str) -> None:
-        host_vm = vm_booted_with_installer
-        assert host_vm.ip is not None
-        installer.monitor_upgrade(ip=host_vm.ip)
+        installer.monitor_install(vm_booted_with_installer)
 
     @pytest.mark.usefixtures("xcpng_chained")
     @pytest.mark.parametrize("local_sr", ("nosr", "ext", "lvm"))
     @pytest.mark.parametrize("package_source", ("iso", "net"))
     @pytest.mark.parametrize("machine", ("host1", "host2"))
     @pytest.mark.parametrize("mode", (
+        "90nightly-90nightly",
         "83nightly-83nightly",
         "830-83nightly",
         "821.1-83nightly",
@@ -374,14 +407,15 @@ class TestNested:
         lambda firmware, mode, machine, package_source, local_sr: [dict(
             vm="vm1",
             image_test=(f"TestNested::test_upgrade[{firmware}-{mode}-{machine}-{package_source}-{local_sr}]"))])
-    def test_boot_upg(self, create_vms: list[VM],
+    def test_boot_upg(self, create_vms: list[VM], interrupt_shield: InterruptShield,
                       firmware: str, mode: str, machine: str, package_source: str, local_sr: str) -> None:
-        self._test_firstboot(create_vms, mode, machine=machine)
+        self._test_firstboot(create_vms, interrupt_shield, mode, machine=machine)
 
     @pytest.mark.usefixtures("xcpng_chained")
     @pytest.mark.parametrize("local_sr", ("nosr", "ext", "lvm"))
     @pytest.mark.parametrize("package_source", ("iso", "net"))
     @pytest.mark.parametrize(("orig_version", "iso_version"), [
+        ("90nightly-90nightly", "90nightly"),
         ("83nightly-83nightly", "83nightly"),
         ("830-83nightly", "83nightly"),
         ("821.1-83nightly", "83nightly"),
@@ -404,16 +438,15 @@ class TestNested:
             {"TAG": "backup-disk",
              "CONTENTS": system_disks_names[0]},
         ))
-    def test_restore(self, vm_booted_with_installer: VM, system_disks_names: list[str],
+    def test_restore(self, vm_booted_with_installer: InstallerVM, system_disks_names: list[str],
                      firmware: str, orig_version: str, iso_version: str, package_source: str, local_sr: str) -> None:
-        host_vm = vm_booted_with_installer
-        assert host_vm.ip is not None
-        installer.monitor_restore(ip=host_vm.ip)
+        installer.monitor_restore(vm_booted_with_installer)
 
     @pytest.mark.usefixtures("xcpng_chained")
     @pytest.mark.parametrize("local_sr", ("nosr", "ext", "lvm"))
     @pytest.mark.parametrize("package_source", ("iso", "net"))
     @pytest.mark.parametrize("mode", (
+        "90nightly-90nightly-90nightly",
         "83nightly-83nightly-83nightly",
         "830-83nightly-83nightly",
         "821.1-83nightly-83nightly",
@@ -431,6 +464,6 @@ class TestNested:
         lambda firmware, mode, package_source, local_sr: [dict(
             vm="vm1",
             image_test=(f"TestNested::test_restore[{firmware}-{mode}-{package_source}-{local_sr}]"))])
-    def test_boot_rst(self, create_vms: list[VM],
+    def test_boot_rst(self, create_vms: list[VM], interrupt_shield: InterruptShield,
                       firmware: str, mode: str, package_source: str, local_sr: str) -> None:
-        self._test_firstboot(create_vms, mode, is_restore=True)
+        self._test_firstboot(create_vms, interrupt_shield, mode, is_restore=True)
