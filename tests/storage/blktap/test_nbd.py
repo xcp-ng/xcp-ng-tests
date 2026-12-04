@@ -324,6 +324,41 @@ def test_nbd_max_request_size(nbd_client: NbdClient, handshake: str) -> None:
     assert result['outcome'] == 'closed', \
         f"a read larger than the max block size got the outcome {result}"
 
+# The region written every other piece: as many reads of the max block size as a client keeps
+# in flight
+FRAGMENTED_LENGTH = 8 * BLOCK_SIZES[2]
+
+@pytest.mark.no_vm
+@pytest.mark.parametrize('image', ['qcow2', 'vhd'], indirect=True)
+@pytest.mark.parametrize('stride', [512, 64 * 1024])
+@pytest.mark.parametrize('clients', [1, 4])
+def test_nbd_fragmented_read(nbd_client: NbdClient, stride: int, clients: int) -> None:
+    """Reads of the max block size, 8 in flight per client, on an image with every other piece written."""
+    # blktap commit "nbdserver: queue the reads and writes in parts of 256 KiB":
+    #   the VHD driver splits a request into sub-requests, one per range of its bitmap, taken
+    #   from a pool of 352. With every other sector written, a read of 2 MiB needs 2048 of them:
+    #   it failed with EBUSY and was retried whole until it timed out, 2 minutes later, while the
+    #   client gives up after 30 s (TIMEOUT of nbd_client.py). 4 clients take from the same pool.
+    # Every other 64 KiB, the default cluster size of QCOW2, leaves every other cluster
+    # unallocated. The 64 KiB pieces on a VHD and the 512 bytes ones on a QCOW2 image, where a
+    # write allocates a whole cluster, are controls.
+    result = nbd_client.run('fragment', stride=stride, length=FRAGMENTED_LENGTH)
+    assert result['errors'] == 0, \
+        f"{result['errors']} of the {result['written']} writes of {stride} bytes failed"
+
+    readers = [nbd_client.start('fragmented-read', stride=stride, length=FRAGMENTED_LENGTH, depth=8)
+               for _ in range(clients)]
+    for i, reader in enumerate(readers):
+        result = reader.wait()
+        assert not result['timeout'], \
+            f"client {i}: no reply in 30 s to the reads at {result['pending']}"
+        assert result['errors'] == [], \
+            f"client {i}: reads failed: {result['errors']}"
+        assert result['mismatches'] == [], \
+            f"client {i}: reads got wrong data: {result['mismatches']}"
+        logging.info("client %d: %d reads of %d bytes in %s s",
+                     i, result['reads'], BLOCK_SIZES[2], result['secs'])
+
 @pytest.mark.no_vm
 @pytest.mark.parametrize('image', ['qcow2', 'vhd'], indirect=True)
 @pytest.mark.parametrize('step', ['handshake-half-flags', 'handshake-half-option-header',

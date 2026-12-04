@@ -598,6 +598,61 @@ def cmd_reads_until_closed(args: argparse.Namespace) -> Dict[str, Any]:
         pass
     return {'completed': completed}
 
+def fragment_piece(index: int, stride: int) -> bytes:
+    """The data of the index-th piece of stride bytes of the export: its index, repeated."""
+    return struct.pack('>Q', index) * (stride // 8)
+
+def fragmented_data(offset: int, length: int, stride: int) -> bytes:
+    """What the export holds after cmd_fragment: the even pieces written, the odd ones zero."""
+    return b''.join(fragment_piece(o // stride, stride) if o // stride % 2 == 0 else bytes(stride)
+                    for o in range(offset, offset + length, stride))
+
+def cmd_fragment(args: argparse.Namespace) -> Dict[str, Any]:
+    """Write every other piece of --stride bytes over the first --length bytes, 8 writes in flight."""
+    c = Nbd(args.socket)
+    c.handshake()
+    offsets = range(0, args.length, 2 * args.stride)
+    in_flight = 0
+    errors = 0
+    for offset in offsets:
+        if in_flight == 8:
+            errors += c.recv_reply().error != 0
+            in_flight -= 1
+        c.send_request(NBD_CMD_WRITE, offset, args.stride, data=fragment_piece(offset // args.stride, args.stride))
+        in_flight += 1
+    for _ in range(in_flight):
+        errors += c.recv_reply().error != 0
+    c.disconnect()
+    return {'written': len(offsets), 'errors': errors}
+
+def cmd_fragmented_read(args: argparse.Namespace) -> Dict[str, Any]:
+    """Read back what cmd_fragment wrote, in reads of the max block size, --depth of them in flight."""
+    c = Nbd(args.socket)
+    c.handshake()
+    size = c.block_sizes[2]
+    offsets = list(range(0, args.length, size))
+    pending: Dict[int, int] = {}  # handle -> offset
+    errors = []
+    mismatches = []
+    start = time.monotonic()
+    sent = 0
+    try:
+        while sent < len(offsets) or pending:
+            while sent < len(offsets) and len(pending) < args.depth:
+                pending[c.send_request(NBD_CMD_READ, offsets[sent], size)] = offsets[sent]
+                sent += 1
+            reply = c.recv_reply(size, pending)
+            offset = pending.pop(reply.handle)
+            if reply.error:
+                errors.append(f"{size}@{offset}: error {reply.error}")
+            elif reply.data != fragmented_data(offset, size, args.stride):
+                mismatches.append(f"{size}@{offset}")
+    except socket.timeout:
+        return {'timeout': True, 'pending': sorted(pending.values()), 'errors': errors}
+    c.disconnect()
+    return {'timeout': False, 'reads': len(offsets), 'errors': errors, 'mismatches': mismatches,
+            'secs': round(time.monotonic() - start, 1)}
+
 # --- probes of the tapdisk, while a client misbehaves ---
 
 def run_probe(args: List[str], timeout: float) -> None:
@@ -907,6 +962,8 @@ COMMANDS = {
     'read-size': cmd_read_size,
     'close-in-flight': cmd_close_in_flight,
     'reads-until-closed': cmd_reads_until_closed,
+    'fragment': cmd_fragment,
+    'fragmented-read': cmd_fragmented_read,
     'oldstyle': cmd_oldstyle,
     'no-negotiation': cmd_no_negotiation,
     'no-negotiation-slow-reader': cmd_no_negotiation_slow_reader,
@@ -935,6 +992,8 @@ def main() -> None:
     parser.add_argument('--length', type=int, default=2 * MiB)
     parser.add_argument('--hold', type=float, default=4)
     parser.add_argument('--secs', type=float, default=3)
+    parser.add_argument('--stride', type=int, default=SECTOR)
+    parser.add_argument('--depth', type=int, default=8)
     args = parser.parse_args()
     print(json.dumps(COMMANDS[args.command](args)))
     sys.stdout.flush()
