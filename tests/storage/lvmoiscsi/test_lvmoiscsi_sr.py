@@ -30,6 +30,7 @@ from tests.storage import (
 @pytest.mark.xfail_on_xcpng_9_0("TBD multipath maps are not named by SCSI id")
 class TestLVMOISCSISR:
     @pytest.mark.quicktest
+    @pytest.mark.xfail_on_xcpng_9_0("TBD the LUN is only in the master's LVM devices file")
     def test_quicktest(self, lvmoiscsi_sr: SR) -> None:
         lvmoiscsi_sr.run_quicktest()
 
