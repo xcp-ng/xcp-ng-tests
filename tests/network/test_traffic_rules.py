@@ -270,7 +270,7 @@ class TestSimple:
         assert not ofproto_trace_drop(host, hostBr, f"tcp,tp_dst=81,dl_src={macAddress}")
 
         # start the VM and wait for XO to see the VM
-        vm.start()
+        vm.start(on=host.name())
         vm.wait_for_os_booted()
 
         # right after VM booted
@@ -310,7 +310,7 @@ class TestSimple:
         assert not ofproto_trace_drop(host, hostBr, f"tcp,tp_dst=80,dl_src={macAddress}")
         assert not ofproto_trace_drop(host, hostBr, f"tcp,tp_dst=81,dl_src={macAddress}")
 
-        vm.start()
+        vm.start(on=host.name())
         vm.wait_for_os_booted()
 
         # after restarted, only the second rule apply
@@ -372,7 +372,7 @@ class TestSimple:
         assert not ofproto_trace_drop(host, hostBr, "icmp,nw_dst=10.0.0.2")
 
         # start the VM
-        vm.start()
+        vm.start(on=host.name())
 
         # wait for XO to see the VM
         vm.wait_for_os_booted()
@@ -418,7 +418,7 @@ class TestSimple:
 
         # restart the VM
         vm.shutdown(verify=True)
-        vm.start()
+        vm.start(on=host.name())
         vm.wait_for_os_booted()
 
         # same as previous (after VM restart)
@@ -457,7 +457,7 @@ class TestMigrate:
         with interrupt_shield() as defer:
             vm = imported_vm.clone()
             defer(lambda: vm.destroy())
-        vm.start()
+        vm.start(on=hostA1.name())
         vm.wait_for_vm_running_and_ssh_up()
 
         vif = vm.vifs()[0]
@@ -601,7 +601,7 @@ class TestVLAN:
 
         vif = vm.create_vif(1, network_uuid=network.uuid)
         macAddress = vif.mac_address()
-        vm.start()
+        vm.start(on=host.name())
 
         # no rule applied
         assert not ofproto_trace_drop(
@@ -762,7 +762,7 @@ class TestVLAN:
             )
 
             # start the VM
-            vm.start()
+            vm.start(on=host.name())
             wait_for(xo_vm_power_state(vm, "Running"), msg="Waiting for XO to see VM is running")
 
             # rule is applied
@@ -827,7 +827,7 @@ class TestTunnel:
 
         vif = vm.create_vif(1, network_uuid=network.uuid)
         macAddress = vif.mac_address()
-        vm.start()
+        vm.start(on=host.name())
 
         # no rule applied
         assert not ofproto_trace_drop(host, hostBr, f"tcp,tp_dst=81,dl_src={macAddress}")
@@ -905,7 +905,7 @@ class TestTunnel:
             )
 
             # start the VM
-            vm.start()
+            vm.start(on=host.name())
             wait_for(xo_vm_power_state(vm, "Running"), msg="Waiting for XO to see VM is running")
 
             # rule is applied
