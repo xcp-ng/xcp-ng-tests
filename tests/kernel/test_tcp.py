@@ -16,6 +16,11 @@ from typing import Any, Generator
 # RST, half-close) over loopback and over a veth pair, IPv4 and IPv6, with each SYN cookies mode. This exercises
 # the listener/established socket lookups, request sockets, TIME_WAIT and SYN cookies, which several recent
 # backports touched (NoisyTCP CVE-2026-99288, sk_rx_dst CVE-2021-47103, inet_opt CVE-2026-98432).
+#
+# Coalescing of received segments after a FIN (CVE-2026-143152, upstream 1c46780dec48 "tcp: do not coalesce
+# segments after FIN"): crafted FIN segments must not be merged in the out-of-order queue, which would make
+# tcp_inq() report data past the end of the receive queue (TCP_ZEROCOPY_RECEIVE, software kTLS RX in newer
+# kernels). The check only looks at rcv_nxt and SIOCINQ, so it doesn't oops a vulnerable kernel.
 
 NS_A, NS_B = 'xcpngtest-tcpa', 'xcpngtest-tcpb'
 ADDRS = {4: ('10.198.0.1', '10.198.0.2'), 6: ('fd99:198::1', 'fd99:198::2')}
@@ -76,3 +81,7 @@ def test_tcp_churn(tcp_netns: KernelChecks, syncookies: int) -> None:
         [stats] = tcp_netns.run('tcp-clients', server, 7000, DURATION, CLIENTS, netns=NS_A)
         tcp_netns.wait('server')
         check_stats(f"veth IPv{fam}", stats)
+
+def test_tcp_no_coalescing_after_fin(tcp_netns: KernelChecks) -> None:
+    # Fails if any of the 16 extra FIN segments was coalesced, or if the crafted segments weren't received at all
+    tcp_netns.run('tcp-fin-coalesce', '127.0.0.1', 16, netns=NS_A)
