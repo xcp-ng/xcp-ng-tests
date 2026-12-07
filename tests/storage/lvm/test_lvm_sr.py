@@ -153,13 +153,8 @@ class TestLVMSR:
         vdi_export_import(storage_test_vm, lvm_sr, image_format, temp_large_dir, interrupt_shield)
 
     @pytest.mark.small_vm
-    def test_vdi_on_boot_reset(self, vm_on_lvm_sr: VM, image_format: ImageFormat, interrupt_shield: InterruptShield,
-                               request: pytest.FixtureRequest) -> None:
-        # XCPNG-4041: investigate why on-boot reset fails with qcow2 on LVM:
-        #   Error code: SR_BACKEND_FAILURE_1200
-        #   Error parameters: , [Errno 22] Invalid argument,
-        if image_format == 'qcow2':
-            request.applymarker(pytest.mark.xfail(reason="on-boot reset fails with qcow2 on LVM"))
+    def test_vdi_on_boot_reset(self, vm_on_lvm_sr: VM, image_format: ImageFormat,
+                               interrupt_shield: InterruptShield) -> None:
         vdi_on_boot_reset(vm_on_lvm_sr, interrupt_shield)
 
     # *** tests with reboots (longer tests).
