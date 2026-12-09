@@ -13,6 +13,7 @@ import pyte
 
 from lib.boot import customize_grub, customize_isolinux
 from lib.commands import ssh
+from lib.common import wait_for
 from lib.vm import VM
 
 from typing import Any, Iterator, Self
@@ -391,6 +392,48 @@ class LogLineWaitTracker:
 
 def poweroff(ip: str) -> None:
     ssh(ip, "nohup sh -c 'sleep 2 && poweroff' >/dev/null 2>&1 &")
+
+# The IP in the login banner that XCP-ng's update-issue writes in /etc/issue:
+#   You can connect to this system using one of the following network
+#   addresses:
+#
+#   192.0.2.10
+LOGIN_BANNER_IP = re.compile(r"addresses:\s+(\d+\.\d+\.\d+\.\d+)\s")
+
+def wait_for_login_banner_ip(host_vm: VM, timeout_secs: int = 10 * 60) -> str:
+    """
+    Return the IP in the login banner on the serial line of the nested host, once it shows there.
+
+    systemd starts a getty on hvc0, which goes to the serial line: the installer, booted with console=hvc0 last, made
+    the serial entry the default boot entry. The getty's login banner, /etc/issue, shows the management IP, which
+    update-issue writes at boot and on each DHCP event. Before the host gets its IP, it reads "IP address not
+    configured" instead.
+
+    The getty of XCP-ng 8 prints its banner again on each Enter, but the one of XCP-ng 9 only prints its prompt
+    again: it prints its banner when it starts. So read the serial line without a break for the whole wait, as the
+    pool host drops what it prints while nothing reads it, and press Enter at each check. Everything it prints gets
+    logged, so that a host that never shows its IP shows what it prints instead, such as a boot that stopped or a
+    banner without an IP.
+    """
+    serial_line = InstallerVM.connect(host_vm)
+    text = ""
+
+    def banner_ip() -> str:
+        nonlocal text
+        serial_line.send_to_console("\r")
+        output = serial_text(serial_line.read_console())
+        if output.strip():
+            logging.debug("The serial line printed:\n%s", output)
+        # Keep the end of the previous reads: a banner can arrive over two checks
+        text = text[-4096:] + output
+        match = LOGIN_BANNER_IP.search(text)
+        return match.group(1) if match else ""
+
+    try:
+        return wait_for(banner_ip, "Wait for the IP address in the login banner on the serial line",
+                        timeout_secs=timeout_secs, retry_delay_secs=5)
+    finally:
+        serial_line.cleanup()
 
 
 def monitor_install(installer: InstallerVM) -> None:
