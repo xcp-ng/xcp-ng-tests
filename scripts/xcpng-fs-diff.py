@@ -347,8 +347,6 @@ def main() -> int:
         '/etc/sysconfig/network-scripts/interface-rename-data/*',
         '/etc/sysconfig/xencommons',
         '/etc/sysctl.d/91-net-ipv6.conf',
-        '/etc/systemd/system/default.target.wants/test-pingpxe.service',
-        '/etc/systemd/system/test-pingpxe.service',
         '/etc/vconsole.conf',
         '/etc/xsconsole/state.txt',
         '/etc/xensource-inventory',
@@ -362,7 +360,6 @@ def main() -> int:
         '/opt/xensource/sm/__pycache__/*.pyc',
         '/usr/lib64/xsconsole/__pycache__/*.pyc',
         '/usr/lib64/xsconsole/plugins-base/__pycache__/*.pyc',
-        '/usr/local/sbin/test-pingpxe.sh',
     ]
 
     parser = argparse.ArgumentParser(description='Spot filesystem differences between 2 XCP-ng hosts')

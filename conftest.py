@@ -16,7 +16,7 @@ from cryptography.hazmat.primitives.serialization import SSHCertPrivateKeyTypes
 from packaging import version
 
 import lib.config as global_config
-from lib import pxe
+from lib import installer
 from lib.common import (
     Defer,
     DiskDevName,
@@ -335,21 +335,13 @@ def hosts(pytestconfig: pytest.Config) -> Generator[list[Host], None, None]:
             host_vm = nest.import_vm(f"clone:{rest}", nest.main_sr_uuid())
             nested_list.append(host_vm)
 
-            vif = host_vm.vifs()[0]
-            mac_address = vif.mac_address()
-            logging.info("Nested host has MAC %s", mac_address)
-
             host_vm.start()
             wait_for(host_vm.is_running, "Wait for nested host VM running")
 
-            # catch host-vm IP address
-            wait_for(lambda: pxe.arp_addresses_for(mac_address),
-                     "Wait for DHCP server to see nested host in ARP tables",
-                     timeout_secs=10 * 60)
-            ips = pxe.arp_addresses_for(mac_address)
-            logging.info("Nested host has IPs %s", ips)
-            assert len(ips) == 1
-            host_vm.ip = ips[0]
+            host_vm.ip = wait_for(lambda: installer.login_banner_ip(host_vm),
+                                  "Wait for the IP address in the login banner on the serial line of nested host",
+                                  timeout_secs=10 * 60)
+            logging.info("Nested host has IP %s", host_vm.ip)
 
             wait_for(lambda: not os.system(f"nc -zw5 {host_vm.ip} 22"),
                      "Wait for ssh up on nested host", retry_delay_secs=5)

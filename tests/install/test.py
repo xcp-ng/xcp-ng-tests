@@ -6,7 +6,7 @@ import xmlrpc.client
 from uuid import uuid4
 
 from data import HOST_DEFAULT_PASSWORD, ISO_IMAGES, NETWORKS
-from lib import commands, installer, pxe
+from lib import commands, installer
 from lib.common import InterruptShield, wait_for
 from lib.installer import AnswerFile, InstallerVM
 from lib.pool import Pool
@@ -178,10 +178,6 @@ class TestNested:
     def _test_firstboot(self, create_vms: list[VM], interrupt_shield: InterruptShield, mode: str, *,
                         machine: str = 'DEFAULT', is_restore: bool = False) -> None:
         host_vm = create_vms[0]
-        vif = host_vm.vifs()[0]
-        mac_address = vif.param_get('MAC')
-        assert mac_address is not None
-        logging.info("Host VM has MAC %s", mac_address)
 
         # succession of insta/upg/rst operations
         split_mode = mode.split("-")
@@ -225,15 +221,11 @@ class TestNested:
             host_vm.start()
         wait_for(host_vm.is_running, "Wait for host VM running")
 
-        # catch host-vm IP address
-        wait_for(lambda: pxe.arp_addresses_for(mac_address),
-                 "Wait for DHCP server to see Host VM in ARP tables",
-                 timeout_secs=10 * 60)
-        ips = pxe.arp_addresses_for(mac_address)
-        logging.info("Host VM has IPs %s", ips)
-        assert len(ips) == 1
-        host_vm.ip = ips[0]
-        ip = host_vm.ip
+        ip = wait_for(lambda: installer.login_banner_ip(host_vm),
+                      "Wait for the IP address in the login banner on the serial line",
+                      timeout_secs=10 * 60)
+        logging.info("Host VM has IP %s", ip)
+        host_vm.ip = ip
 
         wait_for(lambda: xapi_enable_ssh(ip), "Wait for XAPI to enable SSH on Host VM",
                  retry_delay_secs=5, timeout_secs=10 * 60)
@@ -315,7 +307,7 @@ class TestNested:
 
         logging.info("Powering off pool master")
 
-        # use "poweroff" because "reboot" would cause ARP and
+        # use "poweroff" because "reboot" would cause the IP and
         # SSH to be checked before host is down, and require
         # ssh retries
         pool.master.ssh("nohup sh -c 'sleep 2 && poweroff' >/dev/null 2>&1 &")

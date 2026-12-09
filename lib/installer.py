@@ -335,6 +335,34 @@ class LogLineWaitTracker:
 def poweroff(ip: str) -> None:
     ssh(ip, "nohup sh -c 'sleep 2 && poweroff' >/dev/null 2>&1 &")
 
+# The IP in the login banner that XCP-ng's update-issue writes in /etc/issue:
+#   You can connect to this system using one of the following network
+#   addresses:
+#
+#   192.0.2.10
+LOGIN_BANNER_IP = re.compile(r"addresses:\s+(\d+\.\d+\.\d+\.\d+)\s")
+
+def login_banner_ip(host_vm: VM) -> str:
+    """
+    Return the IP in the login banner on the serial line of the nested host, "" if it's not there yet.
+
+    systemd starts a getty on hvc0, which goes to the serial line: the installer, booted with console=hvc0 last, made
+    the serial entry the default boot entry. The getty's login banner, /etc/issue, shows the management IP, which
+    update-issue writes at boot and on each DHCP event. Before the host gets its IP, it reads "IP address not
+    configured" instead.
+
+    Press Enter on the serial line, for the getty to print its banner again, and read what follows for a few seconds.
+    """
+    dom_id = host_vm.param_get('dom-id')
+    # As VM.is_in_uefi_shell does, read and write the pty of the serial line, which QEMU sets to raw mode:
+    # xl console reads its input only from a terminal, so it would neither send the Enter nor exit
+    output = host_vm.get_residence_host().ssh(
+        f"pty=$(xenstore-read /local/domain/{dom_id}/serial/0/tty) && "
+        "{ (sleep 1; printf '\\r' > $pty) & timeout 5 cat $pty | grep -a -A2 'addresses:'; true; }"
+    )
+    match = LOGIN_BANNER_IP.search(output + "\n")
+    return match.group(1) if match else ""
+
 
 def monitor_install(installer: InstallerVM) -> None:
     assert installer.ssh_client is not None
