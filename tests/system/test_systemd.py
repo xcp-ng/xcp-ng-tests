@@ -1,6 +1,7 @@
 import pytest
 
 import logging
+import shlex
 
 from lib.common import wait_for
 from lib.host import Host
@@ -11,6 +12,9 @@ from lib.host import Host
 def test_failed_units(host: Host) -> None:
     failed_services = host.ssh('systemctl --state=failed --full --all --no-pager --no-legend')
     if failed_services:
+        # Log why the units failed, as the host may not outlive the test
+        units = [shlex.quote(line.lstrip("● ").split()[0]) for line in failed_services.splitlines()]
+        host.ssh(f"systemctl status --full --no-pager --lines=50 {' '.join(units)}", check=False)
         pytest.fail(failed_services)
 
 white_list_issues = [
