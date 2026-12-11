@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import pytest
 
+from packaging import version
+
 from lib.commands import SSHCommandFailed
 from lib.common import MAX_VDI_SIZE, InterruptShield, vm_image, wait_for
 from lib.host import Host
@@ -29,8 +31,12 @@ from tests.storage import (
 @pytest.mark.thick_provisioned
 class TestLVMOISCSISR:
     @pytest.mark.quicktest
-    @pytest.mark.xfail_on_xcpng_9_0("TBD the LUN is only in the master's LVM devices file")
     def test_quicktest(self, lvmoiscsi_sr: SR) -> None:
+        # On XCP-ng 9.0, quicktest fails on the hosts other than the master, and leaves their datapaths
+        # in xapi. xapi then refuses to unplug the PBDs until the hosts reboot, so the SR leaks and breaks
+        # the next tests. Skip the test rather than xfail it.
+        if lvmoiscsi_sr.pool.master.xcp_version >= version.parse("8.99"):
+            pytest.skip("TBD the LUN is only in the master's LVM devices file")
         lvmoiscsi_sr.run_quicktest()
 
     def test_vdi_is_not_open(self, vdi_on_lvmoiscsi_sr: VDI) -> None:
