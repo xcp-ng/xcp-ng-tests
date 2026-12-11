@@ -1,6 +1,7 @@
 import pytest
 
 import logging
+import re
 import shlex
 
 from lib.common import wait_for
@@ -9,12 +10,25 @@ from lib.host import Host
 # Requirements:
 # - an XCP-ng host (--hosts) >= 8.2
 
+# Units of the storage manager, which logs to /var/log/SMlog rather than to the journal
+SM_UNIT = re.compile(r"(SMGC@.+|sr_health_check)\.service")
+# Print the lines of a file from the first to the last line containing tag
+SPAN_OF_TAG = ("NR == FNR { if (index($0, tag)) { if (!first) first = FNR; last = FNR } next } "
+               "FNR >= first && FNR <= last")
+
 def test_failed_units(host: Host) -> None:
     failed_services = host.ssh('systemctl --state=failed --full --all --no-pager --no-legend')
     if failed_services:
         # Log why the units failed, as the host may not outlive the test
-        units = [shlex.quote(line.lstrip("● ").split()[0]) for line in failed_services.splitlines()]
-        host.ssh(f"systemctl status --full --no-pager --lines=50 {' '.join(units)}", check=False)
+        units = [line.lstrip("● ").split()[0] for line in failed_services.splitlines()]
+        host.ssh(f"systemctl status --full --no-pager --lines=50 {shlex.join(units)}", check=False)
+        for unit in filter(SM_UNIT.fullmatch, units):
+            pid = host.ssh(f"systemctl show --property=ExecMainPID {shlex.quote(unit)}").removeprefix("ExecMainPID=")
+            if pid != "0":
+                # SMlog tags each line with the PID of its process: log the lines of the last run of the unit, from
+                # its first to its last line, to include the processes it forked, such as the coalesce of the GC
+                host.ssh(f"awk -v tag={shlex.quote(f'[{pid}]')} {shlex.quote(SPAN_OF_TAG)} "
+                         "/var/log/SMlog /var/log/SMlog | tail -n 300", check=False)
         pytest.fail(failed_services)
 
 white_list_issues = [
