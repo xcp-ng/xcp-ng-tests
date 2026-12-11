@@ -207,6 +207,10 @@ class InstallerVM:
 
 class InstallationFailed(Exception):
     @classmethod
+    def ended_before(cls, pattern: re.Pattern[str]) -> InstallationFailed:
+        return cls(f"The installer process ended before logging {pattern.pattern!r}")
+
+    @classmethod
     def check(cls, line: str, following_lines: Iterator[str]) -> None:
         if not INSTALL_FAILED.search(line):
             return
@@ -387,7 +391,7 @@ def monitor_install(installer: InstallerVM) -> None:
     wait_tracker = LogLineWaitTracker()
 
     logging.info("Get the PID of the installer")
-    _, stdout, stderr = installer.ssh_client.exec_command("pgrep -f -n 'python.? /opt/xensource/installer/init'")
+    _, stdout, stderr = installer.ssh_client.exec_command("pgrep -f -o 'python.? /opt/xensource/installer/init'")
     pid_string = stdout.read().decode().strip()
     assert stdout.channel.recv_exit_status() == 0, stderr.read().decode()
     assert pid_string, "pgrep returned empty PID"
@@ -423,6 +427,8 @@ def monitor_install(installer: InstallerVM) -> None:
             InstallationFailed.check(line, stdout)
             if NEW_PHASE_READING_PACKAGE_INFORMATION.search(line):
                 break
+        else:
+            raise InstallationFailed.ended_before(NEW_PHASE_READING_PACKAGE_INFORMATION)
         logging.info("Install preparation succeeded")
 
     for line in wait_tracker.track(stdout):
@@ -430,6 +436,8 @@ def monitor_install(installer: InstallerVM) -> None:
         InstallationFailed.check(line, stdout)
         if NEW_PHASE_COMPLETING_INSTALLATION.search(line):
             break
+    else:
+        raise InstallationFailed.ended_before(NEW_PHASE_COMPLETING_INSTALLATION)
     logging.info("RPM installation succeeded")
 
     for line in wait_tracker.track(stdout):
@@ -437,6 +445,8 @@ def monitor_install(installer: InstallerVM) -> None:
         InstallationFailed.check(line, stdout)
         if INSTALLATION_COMPLETED_SUCCESSFULLY.search(line):
             break
+    else:
+        raise InstallationFailed.ended_before(INSTALLATION_COMPLETED_SUCCESSFULLY)
     logging.info("System installation succeeded")
 
     # Decrease back to 1 minute
@@ -457,7 +467,7 @@ def monitor_restore(installer: InstallerVM) -> None:
     wait_tracker = LogLineWaitTracker()
 
     logging.info("Get the PID of the installer")
-    _, stdout, stderr = installer.ssh_client.exec_command("pgrep -f -n 'python /opt/xensource/installer/init'")
+    _, stdout, stderr = installer.ssh_client.exec_command("pgrep -f -o 'python /opt/xensource/installer/init'")
     pid_string = stdout.read().decode().strip()
     assert stdout.channel.recv_exit_status() == 0, stderr.read().decode()
     assert pid_string, "pgrep returned empty PID"
@@ -493,6 +503,8 @@ def monitor_restore(installer: InstallerVM) -> None:
             InstallationFailed.check(line, stdout)
             if RESTORING_BACKUP.search(line):
                 break
+        else:
+            raise InstallationFailed.ended_before(RESTORING_BACKUP)
         logging.info("Restoring backup started")
 
     # Increase timeout to 5 minutes for this section
@@ -503,6 +515,8 @@ def monitor_restore(installer: InstallerVM) -> None:
         InstallationFailed.check(line, stdout)
         if DATA_RESTORATION_COMPLETE.search(line):
             break
+    else:
+        raise InstallationFailed.ended_before(DATA_RESTORATION_COMPLETE)
     logging.info("Data restoration succeeded")
 
     # Refresh screen
