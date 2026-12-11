@@ -38,9 +38,19 @@ DATA_RESTORATION_COMPLETE = re.compile(r"Data restoration complete.  About to re
 class ScreenError(Exception):
     pass
 
+# Escape sequences of terminal output: CSI sequences, charset selections, and other two-character sequences
+TERMINAL_ESCAPE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|[()][0-9A-Za-z]|[@-_])")
+# Control characters, but tabs and line feeds
+CONTROL_CHARACTER = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+
+def serial_text(output: bytes) -> str:
+    """Return the text of raw serial line output, without its escape sequences and control characters."""
+    return CONTROL_CHARACTER.sub("", TERMINAL_ESCAPE.sub("", output.decode(errors="replace")))
+
 @dataclass
 class InstallerVM:
     vm: VM
+    dom_id: int
     residence_client: paramiko.SSHClient
     console_channel: paramiko.Channel
     console_screen: pyte.Screen
@@ -81,7 +91,7 @@ class InstallerVM:
         stream = pyte.ByteStream(screen)
         stream.select_other_charset("@")
 
-        return cls(vm, residence_client, console_channel, screen, stream)
+        return cls(vm, dom_id, residence_client, console_channel, screen, stream)
 
     def cleanup(self) -> None:
         if self.ssh_client is not None:
@@ -118,8 +128,16 @@ class InstallerVM:
         self.ssh_client.connect(self.vm.ip, username='root')
 
     def refresh_screen(self) -> None:
+        self.read_console()
+
+    def read_console(self) -> bytes:
+        """Feed the screen with what the serial line printed since the last read, and return it."""
+        output = bytearray()
         while self.console_channel.recv_ready():
-            self.console_stream.feed(self.console_channel.recv(BUFFER_READ_SIZE))
+            data = self.console_channel.recv(BUFFER_READ_SIZE)
+            self.console_stream.feed(data)
+            output += data
+        return bytes(output)
 
     def has_content_on_screen(self, pattern: str) -> bool:
         return any(pattern in line for line in self.console_screen.display)

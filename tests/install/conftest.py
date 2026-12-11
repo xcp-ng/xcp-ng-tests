@@ -430,6 +430,16 @@ def vm_booted_with_installer(
     installer_vm.ssh_connect_with_ci_key()
     yield installer_vm
 
+    # Nothing reads the serial line while the installer runs: show how it ended. It ends with the domain, which
+    # xenopsd replaces with a new one when the host VM reboots: then it shows the last output before the reboot.
+    output = installer_vm.read_console()
+    dom_id = int(host_vm.param_get('dom-id'))
+    if dom_id != installer_vm.dom_id:
+        logging.error(f"Host VM rebooted during the test: domain {installer_vm.dom_id} is now domain {dom_id}")
+    last_lines = "\n".join(installer.serial_text(output).splitlines()[-50:])
+    logging.debug(f"Serial line printed {len(output)} bytes since the boot menu, ending with:\n{last_lines}")
+    installer_vm.debug_screen("Serial line at the end of the test")
+
     logging.info("Shutting down Host VM")
     assert host_vm.ip is not None
     installer.poweroff(host_vm.ip)
