@@ -110,7 +110,11 @@ class TestNested:
                     dict(param_name="HVM-boot-params", key="firmware", value="uefi"),
                     dict(param_name="platform", key="device-model", value="qemu-upstream-uefi"),
                 ),
-                "bios": (),
+                "bios": (
+                    # Rather than the default RTL8139, whose driver 8139cp can lock a CPU up in a nested
+                    # dom0 receiving the packages of a network install, until it panics (UEFI has e1000)
+                    dict(param_name="platform", key="nic_type", value="e1000"),
+                ),
             }[firmware],
             vdis=[
                 dict(name="vm1 system disk", size="100GiB", device="xvda", userdevice="0"),
