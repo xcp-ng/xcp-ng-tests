@@ -144,7 +144,15 @@ class InstallerVM:
 
     def wait_for_screen_content(self, pattern: str) -> None:
         while not self.has_content_on_screen(pattern):
-            self.console_stream.feed(self.console_channel.recv(BUFFER_READ_SIZE))
+            try:
+                data = self.console_channel.recv(BUFFER_READ_SIZE)
+            except TimeoutError as e:
+                timeout = self.console_channel.gettimeout()
+                raise self.screen_error(f"The serial line printed nothing for {timeout:.0f} s, "
+                                        f"waiting for {pattern!r}") from e
+            if not data:
+                raise self.screen_error(f"The serial line closed while waiting for {pattern!r}")
+            self.console_stream.feed(data)
 
     def wait_for_screen_to_settle(self) -> None:
         time.sleep(self.stabilize_time)
