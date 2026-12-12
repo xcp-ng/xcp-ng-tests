@@ -15,6 +15,15 @@ SM_UNIT = re.compile(r"(SMGC@.+|sr_health_check)\.service")
 # Print the lines of a file from the first to the last line containing tag
 SPAN_OF_TAG = ("NR == FNR { if (index($0, tag)) { if (!first) first = FNR; last = FNR } next } "
                "FNR >= first && FNR <= last")
+# TEMPORARY: failures of storage manager units caused by known SM bugs, as their SMlog lines show them
+KNOWN_SM_ISSUES = [
+    # Since xcp-ng/sm#129, sr_health_check fails rather than skips its run when XAPI is restarting
+    (re.compile(r"sr_health_check\.service"),
+     re.compile(r"\[SM-sr-health-check\] Unable to open local XAPI session")),
+    # The GC looks for leaf-coalesce candidates out of the SR lock, among VDIs that may have been deleted since its scan
+    (re.compile(r"SMGC@.+\.service"),
+     re.compile(r"Tree \S+ gone.*gc: EXCEPTION.*, in findLeafCoalesceable", re.DOTALL)),
+]
 
 def test_failed_units(host: Host) -> None:
     failed_services = host.ssh('systemctl --state=failed --full --all --no-pager --no-legend')
@@ -22,14 +31,22 @@ def test_failed_units(host: Host) -> None:
         # Log why the units failed, as the host may not outlive the test
         units = [line.lstrip("● ").split()[0] for line in failed_services.splitlines()]
         host.ssh(f"systemctl status --full --no-pager --lines=50 {shlex.join(units)}", check=False)
+        known_issues = []
         for unit in filter(SM_UNIT.fullmatch, units):
             pid = host.ssh(f"systemctl show --property=ExecMainPID {shlex.quote(unit)}").removeprefix("ExecMainPID=")
             if pid != "0":
                 # SMlog tags each line with the PID of its process: log the lines of the last run of the unit, from
                 # its first to its last line, to include the processes it forked, such as the coalesce of the GC
-                host.ssh(f"awk -v tag={shlex.quote(f'[{pid}]')} {shlex.quote(SPAN_OF_TAG)} "
-                         "/var/log/SMlog /var/log/SMlog | tail -n 300", check=False)
-        pytest.fail(failed_services)
+                smlog = host.ssh(f"awk -v tag={shlex.quote(f'[{pid}]')} {shlex.quote(SPAN_OF_TAG)} "
+                                 "/var/log/SMlog /var/log/SMlog | tail -n 300", check=False)
+                if any(unit_pattern.fullmatch(unit) and log_pattern.search(smlog)
+                       for unit_pattern, log_pattern in KNOWN_SM_ISSUES):
+                    known_issues.append(unit)
+        # TEMPORARY: report the failures of known SM bugs as expected failures
+        failed = [line for line, unit in zip(failed_services.splitlines(), units) if unit not in known_issues]
+        if failed:
+            pytest.fail("\n".join(failed))
+        pytest.xfail(f"Known SM bugs: {' '.join(known_issues)}")
 
 white_list_issues = [
     "Cannot add dependency job for unit getty@tty1.service, ignoring: Unit is masked.",
