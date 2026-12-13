@@ -309,10 +309,24 @@ def pytest_runtest_makereport(
 
 # END make test results visible from fixtures
 
-def pytest_sessionfinish(session: pytest.Session, exitstatus: int | pytest.ExitCode) -> None:
+# trylast: the innermost wrapper, inside the one of the terminal reporter, which prints the summary
+@pytest.hookimpl(wrapper=True, trylast=True)
+def pytest_sessionfinish(session: pytest.Session, exitstatus: int | pytest.ExitCode) -> Generator[None, Any, Any]:
     if exitstatus == pytest.ExitCode.NO_TESTS_COLLECTED \
             and session.config.getoption("--no-fail-if-no-tests"):
         session.exitstatus = pytest.ExitCode.OK
+
+    # When the session stops early, after --maxfail or an interruption, pytest tears down the remaining fixtures from
+    # here. An error there would end pytest with a traceback, before the summary, which holds the error that stopped
+    # the session: log it and fail the session instead.
+    try:
+        return (yield)
+    except pytest.exit.Exception:
+        raise
+    except Exception:
+        logging.exception("The teardown at the end of the session failed")
+        if session.exitstatus == pytest.ExitCode.OK:
+            session.exitstatus = pytest.ExitCode.TESTS_FAILED
 
 
 # fixtures
