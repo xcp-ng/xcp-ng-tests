@@ -382,13 +382,17 @@ def login_banner_ip(host_vm: VM) -> str:
     configured" instead.
 
     Press Enter on the serial line, for the getty to print its banner again, and read what follows for a few seconds.
+    All of it gets logged, so that a host that never shows its IP shows what it prints instead, such as a boot that
+    stopped or a banner without an IP.
     """
     dom_id = host_vm.param_get('dom-id')
     # As VM.is_in_uefi_shell does, read and write the pty of the serial line, which QEMU sets to raw mode:
-    # xl console reads its input only from a terminal, so it would neither send the Enter nor exit
+    # xl console reads its input only from a terminal, so it would neither send the Enter nor exit.
+    # Keep the printable characters, tabs and line ends of the last 4 KiB.
     output = host_vm.get_residence_host().ssh(
         f"pty=$(xenstore-read /local/domain/{dom_id}/serial/0/tty) && "
-        "{ (sleep 1; printf '\\r' > $pty) & timeout 5 cat $pty | grep -a -A2 'addresses:'; true; }"
+        "{ (sleep 1; printf '\\r' > $pty) & timeout 5 cat $pty | tr -cd '\\11\\12\\15\\40-\\176' | tail -c 4096; "
+        "true; }"
     )
     match = LOGIN_BANNER_IP.search(output + "\n")
     return match.group(1) if match else ""
