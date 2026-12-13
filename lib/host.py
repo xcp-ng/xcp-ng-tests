@@ -970,9 +970,12 @@ s.close()
         def _split_keys(line: str) -> list[tuple[str, str]]:
             return re.findall(r'(\S+)=(".*?"|\S+)', line)
 
+        # A device can disappear while lsblk scans them, such as the tapdisk device of a VM that stops: lsblk then
+        # warns "<device>: unknown device name" on stderr, which ssh merges into the output. Keep only the devices.
         rows = [
             {key.lower(): val.strip('"') for key, val in _split_keys(line)}
             for line in raw.strip().splitlines()
+            if line.startswith('NAME=')
         ]
 
         # build children map: kname -> list of child knames
