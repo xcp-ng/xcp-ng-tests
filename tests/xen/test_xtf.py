@@ -11,6 +11,7 @@ from lib.host import Host
 #         See https://xenbits.xen.org/docs/xtf/
 
 @pytest.mark.usefixtures("host_with_hvm_fep", "host_with_dynamically_disabled_ept_sp")
+@pytest.mark.xfail_on_xcpng_9_0("TBD race in xtf-runner: xl console may attach after the guest is destroyed")
 class TestXtf:
     _common_skips: list[str] = [
         # UMIP requires hardware support, that is a recent enough CPU
