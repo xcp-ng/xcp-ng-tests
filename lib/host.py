@@ -970,9 +970,14 @@ s.close()
         def _split_keys(line: str) -> list[tuple[str, str]]:
             return re.findall(r'(\S+)=(".*?"|\S+)', line)
 
+        # Only parse the device lines: stderr is mixed with stdout, and lsblk < 2.28 warns there about each
+        # /sys/block entry whose device number it can't read, even of a major we exclude: a hidden NVMe
+        # multipath device, or a device that vanishes during the scan, such as the tapdev of a tapdisk
+        # being destroyed ("lsblk: tdb: unknown device name")
         rows = [
             {key.lower(): val.strip('"') for key, val in _split_keys(line)}
             for line in raw.strip().splitlines()
+            if line.startswith('NAME=')
         ]
 
         # build children map: kname -> list of child knames

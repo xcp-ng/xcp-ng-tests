@@ -436,6 +436,12 @@ def test_simple_host_sda_unavailable() -> None:
     assert _by_name(devices, 'sda').available is False
 
 
+def test_lsblk_warning_ignored() -> None:
+    # A tapdisk destroyed during the scan makes lsblk warn on stderr, which ssh() mixes with stdout
+    devices = _rescan("lsblk: tdb: unknown device name\n" + LSBLK_SIMPLE_HOST)
+    assert [d.name for d in devices] == ['nvme0n1', 'sda']
+
+
 # Full lsblk --pairs output from a host with:
 #   - nvme0n1: 4K logical sector size, free disk (no children)
 #   - nvme1n1: 512B logical sector size, boot disk (mounted partitions, lvm child)
