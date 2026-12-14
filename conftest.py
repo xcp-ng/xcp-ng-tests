@@ -352,9 +352,7 @@ def hosts(pytestconfig: pytest.Config) -> Generator[list[Host], None, None]:
             host_vm.start()
             wait_for(host_vm.is_running, "Wait for nested host VM running")
 
-            host_vm.ip = wait_for(lambda: installer.login_banner_ip(host_vm),
-                                  "Wait for the IP address in the login banner on the serial line of nested host",
-                                  timeout_secs=10 * 60)
+            host_vm.ip = installer.wait_for_login_banner_ip(host_vm)
             logging.info("Nested host has IP %s", host_vm.ip)
 
             wait_for(lambda: not os.system(f"nc -zw5 {host_vm.ip} 22"),

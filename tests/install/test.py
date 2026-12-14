@@ -225,9 +225,7 @@ class TestNested:
             host_vm.start()
         wait_for(host_vm.is_running, "Wait for host VM running")
 
-        ip = wait_for(lambda: installer.login_banner_ip(host_vm),
-                      "Wait for the IP address in the login banner on the serial line",
-                      timeout_secs=10 * 60)
+        ip = installer.wait_for_login_banner_ip(host_vm)
         logging.info("Host VM has IP %s", ip)
         host_vm.ip = ip
 

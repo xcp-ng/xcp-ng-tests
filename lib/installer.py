@@ -12,6 +12,7 @@ import pyte
 
 from lib.boot import customize_grub, customize_isolinux
 from lib.commands import ssh
+from lib.common import wait_for
 from lib.vm import VM
 
 from typing import Any, Iterator, Self
@@ -372,30 +373,40 @@ def poweroff(ip: str) -> None:
 #   192.0.2.10
 LOGIN_BANNER_IP = re.compile(r"addresses:\s+(\d+\.\d+\.\d+\.\d+)\s")
 
-def login_banner_ip(host_vm: VM) -> str:
+def wait_for_login_banner_ip(host_vm: VM, timeout_secs: int = 10 * 60) -> str:
     """
-    Return the IP in the login banner on the serial line of the nested host, "" if it's not there yet.
+    Return the IP in the login banner on the serial line of the nested host, once it shows there.
 
     systemd starts a getty on hvc0, which goes to the serial line: the installer, booted with console=hvc0 last, made
     the serial entry the default boot entry. The getty's login banner, /etc/issue, shows the management IP, which
     update-issue writes at boot and on each DHCP event. Before the host gets its IP, it reads "IP address not
     configured" instead.
 
-    Press Enter on the serial line, for the getty to print its banner again, and read what follows for a few seconds.
-    All of it gets logged, so that a host that never shows its IP shows what it prints instead, such as a boot that
-    stopped or a banner without an IP.
+    The getty of XCP-ng 8 prints its banner again on each Enter, but the one of XCP-ng 9 only prints its prompt
+    again: it prints its banner when it starts. So read the serial line without a break for the whole wait, as the
+    pool host drops what it prints while nothing reads it, and press Enter at each check. Everything it prints gets
+    logged, so that a host that never shows its IP shows what it prints instead, such as a boot that stopped or a
+    banner without an IP.
     """
-    dom_id = host_vm.param_get('dom-id')
-    # As VM.is_in_uefi_shell does, read and write the pty of the serial line, which QEMU sets to raw mode:
-    # xl console reads its input only from a terminal, so it would neither send the Enter nor exit.
-    # Keep the printable characters, tabs and line ends of the last 4 KiB.
-    output = host_vm.get_residence_host().ssh(
-        f"pty=$(xenstore-read /local/domain/{dom_id}/serial/0/tty) && "
-        "{ (sleep 1; printf '\\r' > $pty) & timeout 5 cat $pty | tr -cd '\\11\\12\\15\\40-\\176' | tail -c 4096; "
-        "true; }"
-    )
-    match = LOGIN_BANNER_IP.search(output + "\n")
-    return match.group(1) if match else ""
+    serial_line = InstallerVM.connect(host_vm)
+    text = ""
+
+    def banner_ip() -> str:
+        nonlocal text
+        serial_line.send_to_console("\r")
+        output = serial_text(serial_line.read_console())
+        if output.strip():
+            logging.debug("The serial line printed:\n%s", output)
+        # Keep the end of the previous reads: a banner can arrive over two checks
+        text = text[-4096:] + output
+        match = LOGIN_BANNER_IP.search(text)
+        return match.group(1) if match else ""
+
+    try:
+        return wait_for(banner_ip, "Wait for the IP address in the login banner on the serial line",
+                        timeout_secs=timeout_secs, retry_delay_secs=5)
+    finally:
+        serial_line.cleanup()
 
 
 def monitor_install(installer: InstallerVM) -> None:
