@@ -263,7 +263,7 @@ class TestLinstorSR:
             time.sleep(10)
             logging.info("Assert PBD not attached")
             assert not sr.all_pbds_attached()
-            host.yum_install(['xcp-ng-linstor'])
+            host.yum_install([LINSTOR_PACKAGE], enablerepo="xcp-ng-linstor-testing")
             linstor_installed = True
 
             satellite_version = host.get_installed_package_version("linstor-satellite")
@@ -289,7 +289,7 @@ class TestLinstorSR:
             sr.scan()
         finally:
             if not linstor_installed:
-                host.yum_install([LINSTOR_PACKAGE])
+                host.yum_install([LINSTOR_PACKAGE], enablerepo="xcp-ng-linstor-testing")
 
     # *** End of tests with reboots
 
