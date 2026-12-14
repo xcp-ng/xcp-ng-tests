@@ -536,12 +536,39 @@ class VM(BaseVM):
             return PackageManagerEnum.ZYPPER
         return PackageManagerEnum.UNKNOWN
 
+    def wait_for_dpkg_lock_release(self, timeout_secs: int = 15 * 60) -> None:
+        """
+        Prevent background apt jobs from competing for the dpkg lock, then wait for running ones to finish.
+
+        On Debian-like distros, the apt-daily and apt-daily-upgrade timers can start unattended-upgrades
+        at any time, which holds /var/lib/dpkg/lock-frontend and makes apt-get fail with return code 100.
+
+        The timers and services are only stopped, neither disabled nor masked.
+        """
+        # --no-block: apt-daily-upgrade.service uses KillMode=process and a long TimeoutStopSec,
+        # so a blocking stop could hang while unattended-upgrades finishes, and would not kill it anyway.
+        self.ssh_with_result(
+            'for unit in apt-daily.timer apt-daily-upgrade.timer apt-daily.service apt-daily-upgrade.service; do '
+            'systemctl --no-block stop "$unit"; '
+            'done'
+        )
+        # Match unattended-upgrade but not unattended-upgrade-shutdown (nor the calling shell)
+        wait_for_not(
+            lambda: self.ssh_with_result(
+                "pgrep -x 'apt.systemd.dai|apt-get|apt|dpkg' || pgrep -f 'unattended-upgrad[e]( |$)'"
+            ).returncode == 0,
+            "Wait for background apt/dpkg processes to finish",
+            timeout_secs=timeout_secs,
+        )
+
     def grow_root_partition(self) -> int | None:
         pkg_manager = self.detect_package_manager()
         match pkg_manager:
             case PackageManagerEnum.APK:
                 self.ssh('apk add util-linux e2fsprogs-extra')
             case PackageManagerEnum.APT_GET:
+                # Stop background dpkg jobs before using apt
+                self.wait_for_dpkg_lock_release()
                 self.ssh('apt-get update && apt-get install -y -qq util-linux e2fsprogs')
             case PackageManagerEnum.DNF:
                 self.ssh('dnf install -y util-linux e2fsprogs')

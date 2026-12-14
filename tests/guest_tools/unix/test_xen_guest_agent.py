@@ -51,6 +51,8 @@ class TestXenGuestAgent:
             vm.ssh('rpm -qa | grep xe-guest-utilities | xargs --no-run-if-empty rpm -e')
         elif pkg_mgr == PackageManagerEnum.APT_GET and \
                 vm.ssh_with_result('dpkg -l xe-guest-utilities').returncode == 0:
+            # Stop background dpkg jobs before using apt
+            vm.wait_for_dpkg_lock_release()
             vm.ssh('apt-get remove -y xe-guest-utilities')
 
         if pkg_mgr == PackageManagerEnum.DNF:
