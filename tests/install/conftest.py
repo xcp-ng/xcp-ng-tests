@@ -401,12 +401,13 @@ def vm_booted_with_installer(
     installer_vm = InstallerVM.connect(host_vm)
     defer(installer_vm.cleanup)
 
-    # Unpause the VM and wait for the running state
-    host_vm.unpause()
-    assert host_vm.is_running()
+    # Unpause the VM without waiting for xe: on a busy pool host, xe vm-unpause can return 10 s after the VM started,
+    # and isolinux boots its default entry 5 s after it shows its prompt
+    host_vm.host.ssh(f'xe vm-unpause uuid={host_vm.uuid}', background=True)
 
     # Intercept grub or isolinux to provide a custom vmlinuz configuration
     installer_vm.customize_boot(vmlinuz_config)
+    assert host_vm.is_running()
 
     # Wait for IP address to appear in the PXE AEP table
     wait_for(
