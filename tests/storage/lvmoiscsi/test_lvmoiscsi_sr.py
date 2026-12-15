@@ -2,8 +2,6 @@ from __future__ import annotations
 
 import pytest
 
-from packaging import version
-
 from lib.commands import SSHCommandFailed
 from lib.common import MAX_VDI_SIZE, InterruptShield, vm_image, wait_for
 from lib.host import Host
@@ -32,11 +30,6 @@ from tests.storage import (
 class TestLVMOISCSISR:
     @pytest.mark.quicktest
     def test_quicktest(self, lvmoiscsi_sr: SR) -> None:
-        # On XCP-ng 9.0, quicktest fails on the hosts other than the master, and leaves their datapaths
-        # in xapi. xapi then refuses to unplug the PBDs until the hosts reboot, so the SR leaks and breaks
-        # the next tests. Skip the test rather than xfail it.
-        if lvmoiscsi_sr.pool.master.xcp_version >= version.parse("8.99"):
-            pytest.skip("TBD the LUN is only in the master's LVM devices file")
         lvmoiscsi_sr.run_quicktest()
 
     def test_vdi_is_not_open(self, vdi_on_lvmoiscsi_sr: VDI) -> None:
@@ -44,7 +37,6 @@ class TestLVMOISCSISR:
 
     @pytest.mark.small_vm # run with a small VM to test the features
     @pytest.mark.big_vm # and ideally with a big VM to test it scales
-    @pytest.mark.xfail_on_xcpng_9_0("TBD the LUN is only in the master's LVM devices file")
     def test_start_and_shutdown_VM(self, vm_on_lvmoiscsi_sr: VM) -> None:
         vm = vm_on_lvmoiscsi_sr
         vm.start()
@@ -53,7 +45,6 @@ class TestLVMOISCSISR:
 
     @pytest.mark.small_vm
     @pytest.mark.big_vm
-    @pytest.mark.xfail_on_xcpng_9_0("TBD the LUN is only in the master's LVM devices file")
     def test_snapshot(self, vm_on_lvmoiscsi_sr: VM) -> None:
         vm = vm_on_lvmoiscsi_sr
         vm.start()
@@ -83,13 +74,11 @@ class TestLVMOISCSISR:
 
     @pytest.mark.small_vm
     @pytest.mark.parametrize("compression", ["none", "gzip", "zstd"])
-    @pytest.mark.xfail_on_xcpng_9_0("TBD the LUN is only in the master's LVM devices file")
     def test_xva_export_import(self, vm_on_lvmoiscsi_sr: VM, compression: XVACompression, temp_large_dir: TempLargeDir,
                                interrupt_shield: InterruptShield, image_format: ImageFormat) -> None:
         xva_export_import(vm_on_lvmoiscsi_sr, compression, temp_large_dir, interrupt_shield, image_format)
 
     @pytest.mark.small_vm
-    @pytest.mark.xfail_on_xcpng_9_0("TBD the LUN is only in the master's LVM devices file")
     def test_xva_export_import_with_snapshot(self, vm_on_lvmoiscsi_sr: VM, temp_large_dir: TempLargeDir,
                                              interrupt_shield: InterruptShield, image_format: ImageFormat) -> None:
         xva_export_import(vm_on_lvmoiscsi_sr, 'zstd', temp_large_dir, interrupt_shield, image_format,
@@ -101,7 +90,6 @@ class TestLVMOISCSISR:
         vdi_export_import(storage_test_vm, lvmoiscsi_sr, image_format, temp_large_dir, interrupt_shield)
 
     @pytest.mark.small_vm
-    @pytest.mark.xfail_on_xcpng_9_0("TBD the LUN is only in the master's LVM devices file")
     def test_vdi_on_boot_reset(self, vm_on_lvmoiscsi_sr: VM, image_format: ImageFormat,
                                interrupt_shield: InterruptShield, request: pytest.FixtureRequest) -> None:
         if image_format == 'qcow2':
@@ -112,7 +100,6 @@ class TestLVMOISCSISR:
 
     @pytest.mark.reboot
     @pytest.mark.small_vm
-    @pytest.mark.xfail_on_xcpng_9_0("TBD the LUN is only in the master's LVM devices file")
     def test_reboot(self, host: Host, lvmoiscsi_sr: SR, vm_on_lvmoiscsi_sr: VM) -> None:
         sr = lvmoiscsi_sr
         vm = vm_on_lvmoiscsi_sr
