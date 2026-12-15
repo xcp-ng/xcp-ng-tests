@@ -31,7 +31,10 @@ class JobData(TypedDict):
 ROOT = Path(__file__).resolve().parent.parent
 
 # Name of the extension: its directory, relative to the root of the repository.
-EXTENSIONS: dict[str, str] = {}
+EXTENSIONS: dict[str, str] = {
+    # Template of an extension, see its README.md
+    # "skeleton": "tests/skeleton",
+}
 
 def extension_module(name: str) -> str:
     return EXTENSIONS[name].replace("/", ".") + ".extension"
