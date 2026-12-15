@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import base64
+import json
 import logging
+import os
 
 from lib.common import (
+    MiB,
     XeParams,
     _param_add,
     _param_clear,
@@ -74,6 +78,62 @@ class VDI:
         if online:
             args["online"] = True
         self.sr.pool.master.xe("vdi-resize", args)
+
+    def enable_cbt(self) -> None:
+        logging.info(f"Enable CBT on VDI {self.uuid}")
+        self.sr.pool.master.xe("vdi-enable-cbt", {"uuid": self.uuid})
+
+    def list_changed_blocks(self, vdi_to: VDI) -> set[int]:
+        bitmap = base64.b64decode(self.sr.pool.master.xe('vdi-list-changed-blocks', {
+            'vdi-from-uuid': self.uuid,
+            'vdi-to-uuid': vdi_to.uuid,
+        }))
+        return {i for i in range(len(bitmap) * 8) if bitmap[i // 8] & (0x80 >> (i % 8))}
+
+    def is_paused(self) -> bool:
+        """Whether SM paused the tapdisk of the VDI, e.g. for a resize or a coalesce."""
+        return self.param_get('sm-config', key='paused', accept_unknown_key=True) is not None
+
+    def image_path(self, image_format: ImageFormat) -> str:
+        if self.sr.is_lvm():
+            prefix = {'vhd': 'VHD', 'qcow2': 'QCOW2'}[image_format]
+            return f'/dev/VG_XenStorage-{self.sr.uuid}/{prefix}-{self.uuid}'
+        return f'/run/sr-mount/{self.sr.uuid}/{self.uuid}.{image_format}'
+
+    def check_image(self, image_format: ImageFormat, attached: bool = False) -> None:
+        """`attached`: an idle tapdisk has the VDI open. LVM: local SRs only, LVs are activated behind SM's back."""
+        host = self.sr.main_host()
+        chain: list[VDI] = [self]
+        parent = self.get_parent()
+        while parent is not None:
+            chain.append(VDI(parent, sr=self.sr))
+            parent = chain[-1].get_parent()
+        paths = [v.image_path(image_format) for v in chain]
+        activated = []
+        try:
+            if self.sr.is_lvm():
+                for path in paths:
+                    if not host.lv_active(path):
+                        host.ssh(f'lvchange -ay {path}')
+                        activated.append(path)
+            if image_format == 'vhd':
+                # -p: check the parents too; -i: tapdisk invalidates the primary footer of the images it opens
+                host.ssh(f'vhd-util check -p -n {paths[0]}' + (' -i' if attached else ''))
+                image_sizes = [int(host.ssh(f'vhd-util query -v -n {path}')) * MiB for path in paths]
+            else:
+                # -U: don't lock the images, which tapdisk may have open
+                for path in paths:
+                    host.ssh(f'qemu-img check -U {path}')
+                images = json.loads(host.ssh(f'qemu-img info -U --backing-chain --output=json {paths[0]}'))
+                assert [os.path.basename(i['filename']) for i in images] == [os.path.basename(p) for p in paths]
+                image_sizes = [int(i['virtual-size']) for i in images]
+            sizes = [v.get_virtual_size() for v in chain]
+            assert image_sizes == sizes
+            # after a resize, a child may be bigger than its parent, never smaller
+            assert sizes == sorted(sizes, reverse=True)
+        finally:
+            for path in activated:
+                host.ssh(f'lvchange -an {path}')
 
     def __str__(self) -> str:
         return f"VDI {self.uuid} on SR {self.sr.uuid}"
