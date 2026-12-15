@@ -8,6 +8,7 @@ from uuid import uuid4
 from data import HOST_DEFAULT_PASSWORD, ISO_IMAGES, NETWORKS
 from lib import commands, installer
 from lib.common import InterruptShield, wait_for
+from lib.host import log_xapi_state
 from lib.installer import AnswerFile, InstallerVM
 from lib.pool import Pool
 from lib.vdi import VDI
@@ -229,8 +230,12 @@ class TestNested:
         logging.info("Host VM has IP %s", ip)
         host_vm.ip = ip
 
-        wait_for(lambda: xapi_enable_ssh(ip), "Wait for XAPI to enable SSH on Host VM",
-                 retry_delay_secs=5, timeout_secs=10 * 60)
+        try:
+            wait_for(lambda: xapi_enable_ssh(ip), "Wait for XAPI to enable SSH on Host VM",
+                     retry_delay_secs=5, timeout_secs=10 * 60)
+        except TimeoutError:
+            log_xapi_state(ip)
+            raise
         wait_for(
             lambda: commands.local_cmd(
                 ["nc", "-zw5", ip, "22"], check=False).returncode == 0,

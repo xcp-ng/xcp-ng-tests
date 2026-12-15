@@ -63,6 +63,28 @@ def host_data(hostname_or_ip: str) -> dict[str, str]:
     else:
         return {'user': HOST_DEFAULT_USER, 'password': HOST_DEFAULT_PASSWORD}
 
+def log_xapi_state(hostname_or_ip: str) -> None:
+    """
+    Log why XAPI isn't ready on a host, after waiting for it failed.
+
+    Nested hosts are destroyed at teardown, with their logs. Best effort: sshd stays up while XAPI is
+    down, even in SSH auto mode, but not while XAPI is up and unreachable, so a failure to connect is
+    only logged and the caller's error stays the one reported.
+    """
+    try:
+        result = commands.ssh(
+            hostname_or_ip,
+            'systemctl --no-pager --failed; '
+            'systemctl --no-pager --lines=20 status xapi; '
+            'tail -n 50 /var/log/xensource.log',
+            check=False, simple_output=False,
+        )
+    except commands.SSHCommandFailed as e:
+        logging.warning("Can't get the XAPI state on %s: %s", hostname_or_ip, e.ssherr.strip() or e)
+        return
+    logging.warning("XAPI state on %s (exit code %d):\n%s%s",
+                    hostname_or_ip, result.returncode, result.stdout, result.ssherr)
+
 class Host:
     xe_prefix = "host"
     pool: Pool
@@ -690,7 +712,11 @@ s.close()
 
     def wait_for_xapi_enabled(self, timeout_secs: int = 30 * 60) -> None:
         logging.info(f"[{self}] Wait for XAPI to complete initialization")
-        self.ssh(f"xapi-wait-init-complete {timeout_secs}")
+        try:
+            self.ssh(f"xapi-wait-init-complete {timeout_secs}")
+        except commands.SSHCommandFailed:
+            log_xapi_state(self.hostname_or_ip)
+            raise
         assert self.is_enabled()
 
     def is_enabled(self) -> bool:
