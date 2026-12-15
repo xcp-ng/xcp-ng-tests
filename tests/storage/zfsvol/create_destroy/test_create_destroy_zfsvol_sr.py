@@ -9,10 +9,10 @@ from lib.host import Host
 # - one XCP-ng host >= 8.3 with an additional unused disk for the SR
 # - access to XCP-ng RPM repository from the host
 
-pytestmark = pytest.mark.usefixtures("host_at_least_8_3")
+# zfsvol is not supported on XCP-ng 9.0.
+pytestmark = pytest.mark.usefixtures("host_at_least_8_3", "host_less_than_9_0")
 
 
-@pytest.mark.xfail_on_xcpng_9_0("TBD package xcp-ng-xapi-storage-volume-zfsvol is not available")
 class TestZfsvolSRCreateDestroy:
     """
     Tests that do not use fixtures that setup the SR or import VMs,

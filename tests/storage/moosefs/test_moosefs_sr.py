@@ -17,9 +17,11 @@ from tests.storage import vdi_is_open, vdi_on_boot_reset
 # - running MooseFS cluster
 # - access to MooseFS packages repository: ppa.moosefs.com
 
+# MooseFS is not supported on XCP-ng 9.0.
+pytestmark = pytest.mark.usefixtures("host_less_than_9_0")
+
 # MooseFS doesn't support IPv6
 @pytest.mark.usefixtures("moosefs_sr", "host_no_ipv6")
-@pytest.mark.xfail_on_xcpng_9_0("TBD no MooseFS SR driver")
 class TestMooseFSSR:
     @pytest.mark.quicktest
     def test_quicktest(self, moosefs_sr: SR) -> None:

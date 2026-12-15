@@ -12,6 +12,9 @@ from lib.pool import Pool
 # - one XCP-ng host >= 8.2 with an additional unused disk for the SR
 # - access to XCP-ng RPM repository from the host
 
+# GlusterFS is not supported on XCP-ng 9.0.
+pytestmark = pytest.mark.usefixtures("host_less_than_9_0")
+
 @pytest.mark.usefixtures("pool_with_unused_512B_disk") # don't even run the tests if there's no free disk
 class TestGlusterFSSRCreateDestroy:
     """
@@ -33,7 +36,6 @@ class TestGlusterFSSRCreateDestroy:
             sr.destroy()
             assert False, "SR creation should not have succeeded!"
 
-    @pytest.mark.xfail_on_xcpng_9_0("TBD package glusterfs-server is not available")
     def test_create_and_destroy_sr(
         self,
         host: Host,

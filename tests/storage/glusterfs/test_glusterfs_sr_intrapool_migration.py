@@ -18,6 +18,9 @@ from typing import Generator
 # And:
 # - access to XCP-ng RPM repository from hostA1
 
+# GlusterFS is not supported on XCP-ng 9.0.
+pytestmark = pytest.mark.usefixtures("host_less_than_9_0")
+
 
 @pytest.fixture(scope='package')
 def nfs_sr(host: Host, image_format: ImageFormat) -> Generator[SR, None, None]:

@@ -493,6 +493,12 @@ def host_less_than_8_3(host: Host) -> None:
     if not host.xcp_version < version.parse(version_str):
         pytest.skip(f"This test requires an XCP-ng < {version_str} host")
 
+@pytest.fixture(scope='session')
+def host_less_than_9_0(host: Host) -> None:
+    # XCP-ng 9.0 hosts report their version as 8.99.
+    if not host.xcp_version < version.parse("8.99"):
+        pytest.skip("This test requires an XCP-ng < 9.0 host")
+
 
 @pytest.fixture(scope='function')
 def xfail_on_xcpng_8_3(host: Host, request: pytest.FixtureRequest) -> None:

@@ -15,6 +15,9 @@ from tests.storage import cold_migration_then_come_back, live_storage_migration_
 # And:
 # - access to XCP-ng RPM repository from hostA1
 
+# zfsvol is not supported on XCP-ng 9.0.
+pytestmark = pytest.mark.usefixtures("host_less_than_9_0")
+
 @pytest.mark.xfail
 @pytest.mark.small_vm # run with a small VM to test the features
 @pytest.mark.big_vm # and ideally with a big VM to test it scales

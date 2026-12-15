@@ -13,6 +13,9 @@ from lib.pool import Pool
 # - running MooseFS cluster
 # - access to MooseFS packages repository: ppa.moosefs.com
 
+# MooseFS is not supported on XCP-ng 9.0.
+pytestmark = pytest.mark.usefixtures("host_less_than_9_0")
+
 class TestMooseFSSRCreateDestroy:
     """
     Tests that do not use fixtures that setup the SR or import VMs,
@@ -35,7 +38,6 @@ class TestMooseFSSRCreateDestroy:
 
     # MooseFS doesn't support IPv6
     @pytest.mark.usefixtures("host_no_ipv6")
-    @pytest.mark.xfail_on_xcpng_9_0("TBD no MooseFS SR driver")
     def test_create_and_destroy_sr(
         self, moosefs_device_config: dict[str, str], pool_with_moosefs_enabled: Pool
     ) -> None:

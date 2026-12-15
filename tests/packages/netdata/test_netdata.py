@@ -12,7 +12,9 @@ from lib.netutil import wrap_ip
 # Requirements:
 # - an XCP-ng host
 
-@pytest.mark.xfail_on_xcpng_9_0("TBD netdata-ui not found")
+# netdata is not supported on XCP-ng 9.0.
+pytestmark = pytest.mark.usefixtures("host_less_than_9_0")
+
 @pytest.mark.usefixtures("host_with_netdata")
 class TestsNetdata:
     @staticmethod

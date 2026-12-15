@@ -15,10 +15,12 @@ from tests.storage import cold_migration_then_come_back, live_storage_migration_
 # From --vm parameter
 # - A VM to import to the MooseFS SR
 
+# MooseFS is not supported on XCP-ng 9.0.
+pytestmark = pytest.mark.usefixtures("host_less_than_9_0")
+
 @pytest.mark.small_vm # run with a small VM to test the features
 @pytest.mark.big_vm # and ideally on a big VM to test it scales
 @pytest.mark.usefixtures("host_no_ipv6") # MooseFS doesn't support IPv6
-@pytest.mark.xfail_on_xcpng_9_0("TBD no MooseFS SR driver")
 class Test:
     def test_cold_crosspool_migration(self, host: Host, hostB1: Host, vm_on_moosefs_sr: VM, xfs_sr_on_hostB1: SR,
                                       image_format: ImageFormat) -> None:
