@@ -1179,6 +1179,13 @@ s.close()
             ret.append(line.strip())
         return ret
 
+    def lv_size(self, path: str) -> int:
+        return int(self.ssh(f'lvs --noheadings --units b --nosuffix -o lv_size {path}'))
+
+    def lv_active(self, path: str) -> bool:
+        # lvs prints an empty lv_active for an inactive LV
+        return self.ssh(f'lvs --noheadings -o lv_active {path}').strip() == 'active'
+
     def pifs(self, device: str | None = None) -> list[PIF]:
         args: XeParams = {
             "host-uuid": self.uuid,
