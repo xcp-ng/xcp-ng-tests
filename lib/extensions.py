@@ -34,6 +34,7 @@ ROOT = Path(__file__).resolve().parent.parent
 EXTENSIONS: dict[str, str] = {
     # Template of an extension, see its README.md
     # "skeleton": "tests/skeleton",
+    "blktap": "tests/storage/blktap",
 }
 
 def extension_module(name: str) -> str:
