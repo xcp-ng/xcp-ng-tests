@@ -1005,6 +1005,12 @@ s.close()
         seen_wwns: set[str] = set()
 
         for r in rows:
+            # A device that is still appearing, such as an iSCSI LUN while an SR probe logs in to its target, can be
+            # listed before its size and sector size are known. It can't be used yet: skip it.
+            if not r['size'] or not r['log-sec']:
+                logging.debug(f"[{self}] Skipping block device {r['name']}: its size or sector size is unknown")
+                continue
+
             # --- local disks ---
             if r['type'] == 'disk' and not r['pkname']:
                 wwn = r['wwn']
