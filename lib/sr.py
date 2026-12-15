@@ -35,6 +35,8 @@ if TYPE_CHECKING:
 
 QUICKTEST_BIN = "/opt/xensource/debug/quicktest"
 
+LVM_SR_TYPES = ['lvm', 'lvmoiscsi', 'lvmohba', 'lvmofcoe']
+
 QUICKTEST_SR_SUITES = (
     "cbt,copy,SR tests,Quicktest_vdi,Quicktest_async_calls,"
     "Quicktest_vm_import_export,Quicktest_vm_lifecycle,Quicktest_vm_snapshot,"
@@ -275,6 +277,12 @@ class SR:
         if self._type is None:
             self._type = self.param_get('type')
         return self._type
+
+    def is_lvm(self) -> bool:
+        return self.get_type() in LVM_SR_TYPES
+
+    def is_thin_lvm(self) -> bool:
+        return self.is_lvm() and self.param_get('sm-config', key='allocation', accept_unknown_key=True) == 'thin'
 
     def get_name_label(self) -> str:
         return self.param_get('name-label')
