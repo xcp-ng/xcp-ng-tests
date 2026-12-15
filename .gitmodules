@@ -1,3 +1,7 @@
+[submodule "tests/storage/blktap"]
+	path = tests/storage/blktap
+	url = ../xcp-ng-tests.git
+	branch = extensions/blktap
 [submodule "tests/skeleton"]
 	path = tests/skeleton
 	url = ../xcp-ng-tests.git
