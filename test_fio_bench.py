@@ -11,8 +11,7 @@ import tarfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from lib import config
-from tests.storage.blktap import assert_tapdisk_io, prefill, set_guest_scheduler, wait_for_guest_device
+from tests.storage.blktap import assert_tapdisk_io, extension, prefill, set_guest_scheduler, wait_for_guest_device
 from tests.storage.blktap.blktap import VBDConnector
 
 from typing import TYPE_CHECKING, Any
@@ -169,15 +168,15 @@ def test_fio_bench(host: Host, vm_with_fio: VM, bench_image: str, vbd_connector:
                    bench_outdir: Path, defer: Defer) -> None:
     """fio runs on a VBD served by tapdisk, with their results kept for the blktap-bench tools."""
     vm = vm_with_fio
-    runs = fio_runs(config.blktap.bench_matrix)
-    runtime = config.blktap.bench_runtime
+    runs = fio_runs(extension.options.bench_matrix)
+    runtime = extension.options.bench_runtime
     existing = [run.name for run in runs if (bench_outdir / run.name).exists()]
     assert not existing, \
         f"results already in {bench_outdir} for {', '.join(existing)}: choose another --blktap bench-outdir"
 
     pid, minor = vbd_connector.connect(vm, bench_image, DEVICE)
     wait_for_guest_device(vm, DEVICE)
-    set_guest_scheduler(vm, DEVICE, config.blktap.bench_scheduler)
+    set_guest_scheduler(vm, DEVICE, extension.options.bench_scheduler)
     defer(lambda: vm.ssh(f'rm -rf {GUEST_WORKDIR}', check=False))
     prefill(vm, DEVICE)
     duration_min = len(runs) * (runtime + RAMP_TIME_SECS) / 60

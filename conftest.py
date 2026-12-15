@@ -7,9 +7,8 @@ import tempfile
 import uuid
 from pathlib import Path
 
-from lib import config
 from lib.common import PackageManagerEnum
-from tests.storage.blktap import ConnectedVBD, wait_for_guest_device, wait_for_tapdisk_exit
+from tests.storage.blktap import ConnectedVBD, extension, wait_for_guest_device, wait_for_tapdisk_exit
 from tests.storage.blktap.blktap import TapCtl, TapCtlError, VBDConnector, XenStoreHelper
 
 from typing import TYPE_CHECKING, Callable, Generator, assert_never
@@ -50,7 +49,7 @@ BENCH_LV_NAME = 'pytest-bench'
 
 def _raw_bench_image(host: Host, size_mib: int) -> Generator[str, None, None]:
     """A raw image for the aio driver: the LV pytest-bench of --blktap bench-image-vg, else a file in the image dir."""
-    vg = config.blktap.bench_image_vg
+    vg = extension.options.bench_image_vg
     if vg:
         path = f'/dev/{vg}/{BENCH_LV_NAME}'
         assert host.ssh_with_result(f'test -e {path}').returncode != 0, \
@@ -60,7 +59,7 @@ def _raw_bench_image(host: Host, size_mib: int) -> Generator[str, None, None]:
         host.ssh(f'lvremove -f {path}')
         return
     # the guest writes the whole device before the runs (prefill): no need to write the file here
-    path = f"{config.blktap.bench_image_dir}/blktap-test-{uuid.uuid4()}.raw"
+    path = f"{extension.options.bench_image_dir}/blktap-test-{uuid.uuid4()}.raw"
     host.ssh(f'fallocate -l {size_mib}M {path}')
     yield f"aio:{path}"
     host.ssh(f'rm -f {path}')
@@ -72,8 +71,8 @@ def _bench_image(host: Host, image_format: str, size_mib: int) -> Generator[str,
         return
     options = 'preallocation=metadata' if image_format == 'qcow2' else None
     # the tapdisk driver of the image: --blktap bench-qcow2-driver for qcow2
-    driver = config.blktap.bench_qcow2_driver if image_format == 'qcow2' else image_format
-    device = config.blktap.bench_image_dir
+    driver = extension.options.bench_qcow2_driver if image_format == 'qcow2' else image_format
+    device = extension.options.bench_image_dir
     if host.ssh_with_result(f'test -b {device}').returncode == 0:
         # a block device (e.g. an LV, as on an LVM SR): the image is written on it
         if image_format == 'qcow2':
@@ -83,7 +82,7 @@ def _bench_image(host: Host, image_format: str, size_mib: int) -> Generator[str,
         yield f"{driver}:{device}"
         return
     path = _create_image(host, image_format, size_mib=size_mib, options=options,
-                         directory=config.blktap.bench_image_dir)
+                         directory=extension.options.bench_image_dir)
     yield f"{driver}:{path}"
     host.ssh(f'rm -f {path}')
 
@@ -93,7 +92,7 @@ def bench_image(request: pytest.FixtureRequest, host: Host) -> Generator[str, No
     # 4 GiB by default rather than the 10 GiB of blktap-bench: dom0 /tmp is on the small root filesystem,
     # but a raw image is an LV or in a directory chosen for it
     default_size = 10240 if request.param == 'raw' else 4096
-    yield from _bench_image(host, request.param, config.blktap.bench_image_size or default_size)
+    yield from _bench_image(host, request.param, extension.options.bench_image_size or default_size)
 
 @pytest.fixture
 def app_bench_image(request: pytest.FixtureRequest, host: Host) -> Generator[str, None, None]:
@@ -102,7 +101,7 @@ def app_bench_image(request: pytest.FixtureRequest, host: Host) -> Generator[str
 
 def _bench_outdir(image: str) -> Path:
     """<bench-outdir>/<image format>, or the same in a new temporary directory, kept after the test."""
-    base = Path(config.blktap.bench_outdir or tempfile.mkdtemp(prefix='blktap-bench-'))
+    base = Path(extension.options.bench_outdir or tempfile.mkdtemp(prefix='blktap-bench-'))
     driver = image.split(':')[0]
     outdir = base / ('raw' if driver == 'aio' else driver)
     outdir.mkdir(parents=True, exist_ok=True)
@@ -246,10 +245,10 @@ class TrackingVBDConnector(VBDConnector):
 def vbd_connector(host: Host) -> Generator[VBDConnector, None, None]:
     """VBDConnector disconnecting at teardown what the test left connected, with the --blktap polling-* values."""
     polling = {}
-    if config.blktap.polling_duration is not None:
-        polling['polling_duration_usecs'] = config.blktap.polling_duration
-    if config.blktap.polling_idle_threshold is not None:
-        polling['polling_idle_threshold'] = config.blktap.polling_idle_threshold
+    if extension.options.polling_duration is not None:
+        polling['polling_duration_usecs'] = extension.options.polling_duration
+    if extension.options.polling_idle_threshold is not None:
+        polling['polling_idle_threshold'] = extension.options.polling_idle_threshold
     conn = TrackingVBDConnector(host, **polling)
     yield conn
     conn.cleanup()

@@ -15,6 +15,7 @@ from tests.storage.blktap import (
     ConnectedVBD,
     assert_tapdisk_destroyed,
     assert_tapdisk_io,
+    extension,
     set_guest_scheduler,
     start_fio,
     wait_for_guest_device,
@@ -149,7 +150,7 @@ class TestPauseUnpause:
         defer(lambda: vm.ssh('pkill -9 fio', check=False))
         pid, minor = vbd_connector.connect(vm, bench_image, device)
         wait_for_guest_device(vm, device)
-        set_guest_scheduler(vm, device, config.blktap.bench_scheduler)
+        set_guest_scheduler(vm, device, extension.options.bench_scheduler)
 
         # Random data in the first half of the device, which fio leaves alone: it must be read back
         # unchanged
@@ -170,14 +171,14 @@ class TestPauseUnpause:
 
         # random I/O with many requests in flight on the second half, and synchronous writes followed by
         # a fsync (barriers); fio must outlive the pause/unpause cycles
-        start_fio(vm, device, runtime=config.blktap.max_duration + 60, access_types=('randrw', 'randwrite'),
+        start_fio(vm, device, runtime=extension.options.max_duration + 60, access_types=('randrw', 'randwrite'),
                   block_sizes=BLOCK_SIZES[block_profile], barriers=True, offset='50%')
         wait_for_guest_reads(host, pid, minor)
 
         tapctl = TapCtl(host)
         rng = random.Random(seed)
         cycle = 0
-        deadline = time.monotonic() + config.blktap.max_duration
+        deadline = time.monotonic() + extension.options.max_duration
         while time.monotonic() < deadline:
             cycle += 1
             hold = LONG_HOLD_SECS if cycle % LONG_HOLD_EVERY == 0 else rng.uniform(*SHORT_HOLD_SECS)

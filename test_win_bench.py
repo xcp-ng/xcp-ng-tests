@@ -10,9 +10,8 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
 
-from lib import config
 from lib.common import MiB, url_download, wait_for
-from tests.storage.blktap import assert_tapdisk_io
+from tests.storage.blktap import assert_tapdisk_io, extension
 from tests.storage.blktap.blktap import VBDConnector
 
 from typing import TYPE_CHECKING, Any
@@ -188,8 +187,8 @@ def test_win_bench(host: Host, vm_with_diskspd: VM, bench_image: str, vbd_connec
                    bench_outdir: Path) -> None:
     """DiskSpd runs on a VBD served by tapdisk, in a Windows guest, with their results kept."""
     vm = vm_with_diskspd
-    runtime = config.blktap.bench_runtime
-    size_mib = config.blktap.bench_image_size or 4096
+    runtime = extension.options.bench_runtime
+    size_mib = extension.options.bench_image_size or 4096
     existing = [run.name for run in RUNS if (bench_outdir / run.name).exists()]
     assert not existing, \
         f"results already in {bench_outdir} for {', '.join(existing)}: choose another --blktap bench-outdir"

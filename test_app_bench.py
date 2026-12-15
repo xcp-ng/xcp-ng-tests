@@ -9,9 +9,8 @@ import shlex
 import time
 from pathlib import Path
 
-from lib import config
 from lib.common import PackageManagerEnum
-from tests.storage.blktap import assert_tapdisk_io, prefill, set_guest_scheduler, wait_for_guest_device
+from tests.storage.blktap import assert_tapdisk_io, extension, prefill, set_guest_scheduler, wait_for_guest_device
 from tests.storage.blktap.blktap import VBDConnector
 
 from typing import TYPE_CHECKING, Callable
@@ -41,7 +40,7 @@ if TYPE_CHECKING:
 DEVICE = "xvdb"
 MOUNTPOINT = '/mnt/bench'
 # --blktap app-bench-vcpus (read at collection, after pytest_configure)
-VCPU_COUNT = config.blktap.app_bench_vcpus
+VCPU_COUNT = extension.options.app_bench_vcpus
 MEMORY = '4GiB'
 # pgbench and filebench run in a cgroup limited to this memory, page cache included: their data set
 # is larger, so that they measure the disk rather than the guest page cache
@@ -153,7 +152,7 @@ def run_pgbench(vm: VM, outdir: Path) -> dict[str, float]:
         init = guest_run(vm, f"su postgres -c 'createdb bench && pgbench -q -i -s {PGBENCH_SCALE} bench' 2>&1")
         guest_run(vm, 'sync && echo 3 > /proc/sys/vm/drop_caches')
         output = guest_run(vm, f"su postgres -c 'pgbench -c {PGBENCH_CLIENTS} -j {PGBENCH_CLIENTS} "
-                               f"-T {config.blktap.bench_runtime} bench' 2>&1")
+                               f"-T {extension.options.bench_runtime} bench' 2>&1")
     finally:
         guest_run(vm, 'pg_dropcluster --stop 15 bench')
     (outdir / 'output.txt').write_text(init + '\n' + output)
@@ -176,7 +175,7 @@ def run_filebench(vm: VM, outdir: Path, personality: str) -> dict[str, float]:
     """A filebench personality, in a memory-limited cgroup, with its file set on the VBD."""
     settings = {'dir': f'{MOUNTPOINT}/filebench', **FILEBENCH_SETTINGS[personality]}
     sed = [f's|^set \\${name}=.*|set \\${name}={value}|' for name, value in settings.items()]
-    sed.append(f's|^run [0-9]*|run {config.blktap.bench_runtime}|')
+    sed.append(f's|^run [0-9]*|run {extension.options.bench_runtime}|')
     workload = f'/root/{personality}.f'
     guest_run(vm, f"mkdir -p {settings['dir']} && sed {' '.join(f'-e {shlex.quote(e)}' for e in sed)} "
                   f'{FILEBENCH_WORKLOADS}/{personality}.f > {workload}')
@@ -235,7 +234,7 @@ def test_app_bench(host: Host, vm_with_app_tools: VM, app_bench_image: str, vbd_
                    app_bench_outdir: Path, defer: Defer) -> None:
     """Application workloads on a filesystem of a VBD served by tapdisk, with their results kept."""
     vm = vm_with_app_tools
-    workloads = config.blktap.app_bench_workloads
+    workloads = extension.options.app_bench_workloads
     unknown = [workload for workload in workloads if workload not in RUNNERS]
     assert not unknown, \
         f"unknown workloads {', '.join(unknown)}: choose among {', '.join(RUNNERS)}"
@@ -245,7 +244,7 @@ def test_app_bench(host: Host, vm_with_app_tools: VM, app_bench_image: str, vbd_
 
     pid, minor = vbd_connector.connect(vm, app_bench_image, DEVICE)
     wait_for_guest_device(vm, DEVICE)
-    set_guest_scheduler(vm, DEVICE, config.blktap.bench_scheduler)
+    set_guest_scheduler(vm, DEVICE, extension.options.bench_scheduler)
     defer(lambda: vm.ssh(f'umount {MOUNTPOINT}', check=False))
     prefill(vm, DEVICE)
 

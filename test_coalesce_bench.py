@@ -10,10 +10,9 @@ import tempfile
 import time
 from pathlib import Path
 
-from lib import config
 from lib.common import MiB, wait_for
 from lib.sr import SR
-from tests.storage.blktap import prefill, set_guest_scheduler, wait_for_guest_device
+from tests.storage.blktap import extension, prefill, set_guest_scheduler, wait_for_guest_device
 from tests.storage.blktap.test_fio_bench import (
     GUEST_WORKDIR,
     LOG_INTERVAL_MSECS,
@@ -68,7 +67,7 @@ def fio_command(run: FioRun, runtime: int, workdir: str, device: str, burst_ios:
     With burst_ios, each job pauses --blktap coalesce-bench-burst seconds after that many I/O.
     """
     log_prefix = f'{workdir}/{DEVICE_LOG_PREFIX}'
-    burst = config.blktap.coalesce_bench_burst
+    burst = extension.options.coalesce_bench_burst
     burst_args = [f'--thinktime={burst}s', f'--thinktime_blocks={burst_ios}'] if burst_ios else []
     return shlex.join([
         'fio', '--name=coalesce', f'--rw={run.fio_rw}', f'--bs={run.bs}', f'--numjobs={run.numjobs}',
@@ -117,8 +116,8 @@ def describe(values: dict[str, float]) -> str:
 
 @pytest.fixture
 def coalesce_sr(host: Host) -> SR:
-    if config.blktap.coalesce_bench_sr:
-        return SR(config.blktap.coalesce_bench_sr, host.pool)
+    if extension.options.coalesce_bench_sr:
+        return SR(extension.options.coalesce_bench_sr, host.pool)
     srs = host.local_vm_srs()
     assert srs, \
         f"no local SR on {host}: choose one with --blktap coalesce-bench-sr"
@@ -126,14 +125,14 @@ def coalesce_sr(host: Host) -> SR:
 
 @pytest.fixture
 def coalesce_vdi(coalesce_sr: SR, image_format: ImageFormat) -> Generator[VDI, None, None]:
-    vdi = coalesce_sr.create_vdi('coalesce-bench', virtual_size=config.blktap.coalesce_bench_size * MiB,
+    vdi = coalesce_sr.create_vdi('coalesce-bench', virtual_size=extension.options.coalesce_bench_size * MiB,
                                  image_format=image_format)
     yield vdi
     vdi.destroy()
 
 @pytest.fixture
 def coalesce_outdir(image_format: ImageFormat) -> Path:
-    base = Path(config.blktap.bench_outdir or tempfile.mkdtemp(prefix='blktap-coalesce-'))
+    base = Path(extension.options.bench_outdir or tempfile.mkdtemp(prefix='blktap-coalesce-'))
     outdir = base / 'coalesce' / image_format
     outdir.mkdir(parents=True, exist_ok=True)
     return outdir
@@ -154,8 +153,8 @@ def test_read_during_coalesce(host: Host, vm_with_fio: VM, coalesce_vdi: VDI, co
     outdir = coalesce_outdir / run.name
     assert not outdir.exists(), \
         f"results already in {outdir}: choose another --blktap bench-outdir"
-    runtime = config.blktap.bench_runtime
-    size_mib = config.blktap.coalesce_bench_size
+    runtime = extension.options.bench_runtime
+    size_mib = extension.options.coalesce_bench_size
 
     vbd = vm.connect_vdi(coalesce_vdi)
     defer(lambda: vm.disconnect_vdi(coalesce_vdi))
@@ -165,7 +164,7 @@ def test_read_during_coalesce(host: Host, vm_with_fio: VM, coalesce_vdi: VDI, co
     assert device, \
         f"No device for VBD {vbd.uuid}"
     wait_for_guest_device(vm, device)
-    set_guest_scheduler(vm, device, config.blktap.bench_scheduler or SCHEDULER)
+    set_guest_scheduler(vm, device, extension.options.bench_scheduler or SCHEDULER)
     defer(lambda: vm.ssh(f'rm -rf {GUEST_WORKDIR}', check=False))
     prefill(vm, device)
 
@@ -180,7 +179,7 @@ def test_read_during_coalesce(host: Host, vm_with_fio: VM, coalesce_vdi: VDI, co
     before = measures(outdir / 'before', 0, runtime)
     logging.info(f"{run.name} before the snapshot: {describe(before)}")
     # the fio of Alpine has no --thinktime_iotime: the I/O of a burst are counted with the IOPS before
-    burst = config.blktap.coalesce_bench_burst
+    burst = extension.options.coalesce_bench_burst
     burst_ios = max(1, round(before['iops'] / run.numjobs * burst)) if burst else 0
 
     # the writes after the snapshot are what the GC merges into the base image, when the snapshot is destroyed
@@ -232,7 +231,7 @@ def test_read_during_coalesce(host: Host, vm_with_fio: VM, coalesce_vdi: VDI, co
                  f"IOPS {snapshot_ratios['iops']:.2f}, latency {snapshot_ratios['lat_us']:.2f}")
     (outdir / 'coalesce.json').write_text(json.dumps({
         'run': run.name, 'image_format': coalesce_vdi.get_image_format(), 'size_mib': size_mib,
-        'scheduler': config.blktap.bench_scheduler or SCHEDULER,
+        'scheduler': extension.options.bench_scheduler or SCHEDULER,
         'snapshot_destroyed_at_secs': destroyed, 'coalesced_at_secs': coalesced, 'coalesce_secs': coalesce_secs,
         'before': before, 'snapshot': on_snapshot, 'during': during, 'during_over_before': ratios,
         'during_over_snapshot': snapshot_ratios,

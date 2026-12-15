@@ -6,12 +6,12 @@ import logging
 import string
 import time
 
-from lib import config
 from lib.common import wait_for
 from lib.host import Host
 from lib.vm import VM
 from tests.storage.blktap import (
     assert_tapdisk_destroyed,
+    extension,
     start_fio,
     wait_for_guest_device,
     wait_for_guest_reads,
@@ -43,7 +43,7 @@ def test_destroy_tapdisk_during_io(host: Host, vm_with_fio: VM, image: str, vbd_
     tapctl = TapCtl(host)
     # one device per VBD: the devices of the destroyed tapdisks stay stuck in the guest
     devices = [f"xvd{letter}" for letter in string.ascii_lowercase[1:]]
-    iterations = config.blktap.destroy_iterations
+    iterations = extension.options.destroy_iterations
     assert iterations <= len(devices), \
         f"At most {len(devices)} iterations, one device name each"
 
