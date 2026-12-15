@@ -8,8 +8,8 @@ import logging
 import shlex
 from dataclasses import dataclass
 
-from lib.blktap import TapCtl
 from lib.common import MiB, wait_for
+from tests.storage.blktap.blktap import TapCtl
 from tests.storage.storage import StreamSpan
 
 from typing import TYPE_CHECKING, Sequence

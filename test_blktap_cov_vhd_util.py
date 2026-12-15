@@ -11,8 +11,8 @@ from tests.storage.blktap.test_nbd import nbd_client
 from typing import TYPE_CHECKING, Generator
 
 if TYPE_CHECKING:
-    from lib.blktap import TapCtl
     from lib.host import Host
+    from tests.storage.blktap.blktap import TapCtl
 
 # The vhd-util command, run directly on VHD files in a temporary directory of dom0 (the one of the blktap
 # build in /opt/blktap if there is one, else the one of the PATH).

@@ -10,8 +10,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from lib.blktap import VBDConnector
 from tests.storage.blktap import assert_tapdisk_io, prefill, wait_for_guest_device
+from tests.storage.blktap.blktap import VBDConnector
 from tests.storage.blktap.conftest import _bench_image, _bench_outdir
 from tests.storage.blktap.test_app_bench import (
     DEVICE,

@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import pytest
 
-from lib.blktap import VBDConnector, XenStoreHelper
 from lib.vm import VM
 from tests.storage.blktap import guest_queue_count, wait_for_guest_device, write_then_read
+from tests.storage.blktap.blktap import VBDConnector, XenStoreHelper
 
 # Multi-queue VBDs: tapback advertises multi-queue-max-queues when the tapdisk driver
 # supports it, then blkfront chooses multi-queue-num-queues (at most one queue per vCPU)

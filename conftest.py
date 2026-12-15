@@ -8,9 +8,9 @@ import uuid
 from pathlib import Path
 
 from lib import config
-from lib.blktap import TapCtl, TapCtlError, VBDConnector, XenStoreHelper
 from lib.common import PackageManagerEnum
 from tests.storage.blktap import ConnectedVBD, wait_for_guest_device, wait_for_tapdisk_exit
+from tests.storage.blktap.blktap import TapCtl, TapCtlError, VBDConnector, XenStoreHelper
 
 from typing import TYPE_CHECKING, Callable, Generator, assert_never
 

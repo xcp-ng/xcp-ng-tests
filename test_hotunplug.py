@@ -7,7 +7,6 @@ import string
 import time
 
 from lib import config
-from lib.blktap import TapCtl, VBDConnector
 from lib.common import wait_for
 from lib.host import Host
 from lib.vm import VM
@@ -18,6 +17,7 @@ from tests.storage.blktap import (
     wait_for_guest_reads,
     wait_for_tapdisk_exit,
 )
+from tests.storage.blktap.blktap import TapCtl, VBDConnector
 
 # Destroy tapdisks while the guest does I/O on their VBD (equivalent to test-hotunplug.sh from
 # blktap-tools).

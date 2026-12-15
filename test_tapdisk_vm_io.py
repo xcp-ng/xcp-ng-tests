@@ -7,7 +7,6 @@ import random
 import time
 
 from lib import config
-from lib.blktap import TapCtl, VBDConnector, XenStoreHelper
 from lib.common import Defer, MiB, wait_for
 from lib.host import Host
 from lib.vm import VM
@@ -22,6 +21,7 @@ from tests.storage.blktap import (
     wait_for_guest_reads,
     write_then_read,
 )
+from tests.storage.blktap.blktap import TapCtl, VBDConnector, XenStoreHelper
 from tests.storage.storage import StreamSpan, compute_span_layout
 
 # VM I/O through tapdisk, and its tapback integration

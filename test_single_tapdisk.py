@@ -5,11 +5,11 @@ import pytest
 import logging
 import re
 
-from lib.blktap import TapCtl, VBDConnector
 from lib.common import Defer, exec_nofail, raise_errors
 from lib.host import Host
 from lib.vm import VM
 from tests.storage.blktap import assert_tapdisk_destroyed, wait_for_guest_device, wait_for_tapdisk_exit
+from tests.storage.blktap.blktap import TapCtl, VBDConnector
 
 from typing import Generator
 

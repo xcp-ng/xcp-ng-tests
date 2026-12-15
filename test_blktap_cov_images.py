@@ -11,9 +11,9 @@ from tests.storage.blktap.test_nbd import nbd_client
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from lib.blktap import TapCtl
     from lib.common import Defer
     from lib.host import Host
+    from tests.storage.blktap.blktap import TapCtl
 
 # Image drivers and tapdisk operations reached with a plain tap-ctl, I/O generated through the NBD
 # server of the tapdisk.

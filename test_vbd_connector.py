@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import pytest
 
-from lib.blktap import VBDConnector
 from lib.host import Host
 from lib.vm import VM
 from tests.storage.blktap import (
@@ -12,6 +11,7 @@ from tests.storage.blktap import (
     write_concurrently,
     write_then_read,
 )
+from tests.storage.blktap.blktap import VBDConnector
 
 # Requirements:
 # - an XCP-ng host with blktap and tapback

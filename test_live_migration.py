@@ -4,10 +4,10 @@ import pytest
 
 import logging
 
-from lib.blktap import XenStoreHelper
 from lib.common import MiB, wait_for
 from tests.storage import install_randstream
 from tests.storage.blktap import RegionWriters, guest_queue_count, validate_spans
+from tests.storage.blktap.blktap import XenStoreHelper
 
 from typing import TYPE_CHECKING
 

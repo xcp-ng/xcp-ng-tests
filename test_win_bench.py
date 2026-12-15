@@ -11,9 +11,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from lib import config
-from lib.blktap import VBDConnector
 from lib.common import MiB, url_download, wait_for
 from tests.storage.blktap import assert_tapdisk_io
+from tests.storage.blktap.blktap import VBDConnector
 
 from typing import TYPE_CHECKING, Any
 

@@ -15,11 +15,11 @@ from tests.storage.blktap.test_nbd import nbd_client
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from lib.blktap import TapCtl, VBDConnector
     from lib.common import Defer
     from lib.host import Host
     from lib.vdi import VDI
     from lib.vm import VM
+    from tests.storage.blktap.blktap import TapCtl, VBDConnector
 
 # Changed block tracking: the write logger of tapdisk (block-log.c, tap-ctl open -C) and cbt-util.
 # The writes are generated through the NBD server of the tapdisk, so that the dirty blocks expected

@@ -6,9 +6,9 @@ import logging
 import shlex
 import time
 
-from lib.blktap import TapCtl
 from lib.common import MiB, wait_for
 from tests.storage.blktap import wait_for_tapdisk_exit
+from tests.storage.blktap.blktap import TapCtl
 
 from typing import TYPE_CHECKING, Generator
 

@@ -10,9 +10,9 @@ import time
 from pathlib import Path
 
 from lib import config
-from lib.blktap import VBDConnector
 from lib.common import PackageManagerEnum
 from tests.storage.blktap import assert_tapdisk_io, prefill, set_guest_scheduler, wait_for_guest_device
+from tests.storage.blktap.blktap import VBDConnector
 
 from typing import TYPE_CHECKING, Callable
 

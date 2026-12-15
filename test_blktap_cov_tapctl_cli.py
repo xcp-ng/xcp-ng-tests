@@ -10,8 +10,8 @@ from tests.storage.blktap import blktap_tool
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from lib.blktap import TapCtl
     from lib.host import Host
+    from tests.storage.blktap.blktap import TapCtl
 
 # The tap-ctl command line: help, error reporting and the commands not used by the other tests.
 #

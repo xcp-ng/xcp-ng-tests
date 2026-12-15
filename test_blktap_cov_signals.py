@@ -7,9 +7,9 @@ from lib.common import wait_for
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from lib.blktap import TapCtl
     from lib.common import Defer
     from lib.host import Host
+    from tests.storage.blktap.blktap import TapCtl
 
 # The signals handled by a tapdisk: SIGUSR1 dumps its state in its log, SIGHUP reopens its log file.
 #
