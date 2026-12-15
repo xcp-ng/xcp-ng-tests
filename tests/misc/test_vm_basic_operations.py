@@ -35,6 +35,8 @@ class Test:
             pid = vm.start_background_process('sleep 10000')
         logging.info(f"Background task PID: {pid}")
         snapshot = vm.checkpoint()
+        # The checkpoint resumes the VM before returning, but its network can come back later
+        vm.wait_for_vm_running_and_ssh_up()
         filepath = '/tmp/%s' % snapshot.uuid
         vm.ssh_touch_file(filepath)
         snapshot.revert()
