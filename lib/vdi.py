@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 
 from lib.common import (
+    XeParams,
     _param_add,
     _param_clear,
     _param_get,
@@ -67,9 +68,12 @@ class VDI:
     def get_virtual_size(self) -> int:
         return int(self.param_get("virtual-size"))
 
-    def resize(self, new_size: int) -> None:
-        logging.info(f"Resizing VDI {self.uuid} to {new_size}")
-        self.sr.pool.master.xe("vdi-resize", {"uuid": self.uuid, "disk-size": str(new_size)})
+    def resize(self, new_size: int, online: bool = False) -> None:
+        logging.info(f"Resizing VDI {self.uuid} to {new_size}" + (" (online)" if online else ""))
+        args: XeParams = {"uuid": self.uuid, "disk-size": str(new_size)}
+        if online:
+            args["online"] = True
+        self.sr.pool.master.xe("vdi-resize", args)
 
     def __str__(self) -> str:
         return f"VDI {self.uuid} on SR {self.sr.uuid}"
