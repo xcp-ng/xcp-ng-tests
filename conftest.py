@@ -34,6 +34,7 @@ from lib.common import (
     vm_image,
     wait_for,
 )
+from lib.extensions import extension_module, present_extensions, undeclared_extension_dirs
 from lib.host import Host
 from lib.netutil import is_ipv6
 from lib.pool import Pool
@@ -67,8 +68,12 @@ class SplitCommaAction(Action):
             items.extend([v.strip() for v in values.split(",") if v.strip()])
         setattr(namespace, self.dest, items)
 
-# Ctrl+C doesn't interrupt a fixture setup or teardown in progress
-pytest_plugins = ["lib.graceful_interrupt"]
+# Ctrl+C doesn't interrupt a fixture setup or teardown in progress. The extensions present add their
+# hooks, such as their options (see lib/extensions.py).
+pytest_plugins = ["lib.graceful_interrupt"] + [extension_module(name) for name in present_extensions()]
+
+# Without its extension.py, the tests of an extension that isn't declared would miss their options and jobs
+collect_ignore = undeclared_extension_dirs()
 
 # pytest hooks
 

@@ -7,17 +7,9 @@ import subprocess
 import sys
 
 from lib.commands import ssh
+from lib.extensions import EXTENSIONS, JobData, extension_broken_tests, extension_jobs, is_present, present_extensions
 
-from typing import NotRequired, TypedDict, cast
-
-class JobData(TypedDict):
-    description: str
-    requirements: list[str]
-    nb_pools: int
-    params: dict[str, str]
-    paths: list[str]
-    markers: NotRequired[str]
-    name_filter: NotRequired[str]
+from typing import TypedDict, cast
 
 JOBS: dict[str, JobData] = {
     "postinstall": {
@@ -723,6 +715,21 @@ BROKEN_TESTS = [
     "tests/storage/zfsvol/test_zfsvol_sr.py::TestZfsvolVm::test_quicktest",
 ]
 
+# Extension of each job added by an extension
+EXTENSION_OF_JOB: dict[str, str] = {}
+
+def add_extensions() -> None:
+    """Add the jobs and the broken tests of the extensions present (see lib/extensions.py)."""
+    for extension in present_extensions():
+        for job, job_data in extension_jobs(extension).items():
+            if job in JOBS:
+                sys.exit(f"Job {job} of the extension {extension} is already defined")
+            JOBS[job] = job_data
+            EXTENSION_OF_JOB[job] = extension
+        BROKEN_TESTS.extend(extension_broken_tests(extension))
+
+add_extensions()
+
 VmDef = str | tuple[str, str]
 
 
@@ -872,6 +879,28 @@ def action_collect(args: argparse.Namespace) -> None:
 def action_check(args: argparse.Namespace) -> None:
     error = False
 
+    for extension, directory in EXTENSIONS.items():
+        if not is_present(extension):
+            print(f"*** Extension {extension} ({directory}): absent, skipped")
+            if args.require_extensions:
+                error = True
+                print(f"ERROR: the extension {extension} is required, {directory}/extension.py is missing\n")
+
+    print("*** Checking that the jobs of the extensions only select tests of the extension... ", end="")
+    jobs_out_of_extension = []
+    for job, extension in EXTENSION_OF_JOB.items():
+        directory = EXTENSIONS[extension]
+        for path in JOBS[job]["paths"]:
+            if path != directory and not path.startswith(f"{directory}/"):
+                jobs_out_of_extension.append(f"{job} ({extension}): {path}")
+    if jobs_out_of_extension:
+        error = True
+        print("FAILED")
+        print("\nThese paths of jobs of extensions are out of the extension:\n- "
+              + "\n- ".join(jobs_out_of_extension) + "\n")
+    else:
+        print("OK")
+
     def extract_tests(cmd: list[str]) -> set[str]:
         tests = set()
         res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -980,6 +1009,8 @@ def main() -> None:
     run_parser.set_defaults(func=action_collect)
 
     run_parser = subparsers.add_parser("check", help="run sanity checks on the tests and jobs.")
+    run_parser.add_argument("--require-extensions", action="store_true",
+                            help="fail if an extension declared in lib/extensions.py is absent.")
     run_parser.set_defaults(func=action_check)
 
     run_parser = subparsers.add_parser("run", help="run a job.")
