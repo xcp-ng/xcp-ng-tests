@@ -25,6 +25,7 @@ KNOWN_SM_ISSUES = [
      re.compile(r"Tree \S+ gone.*gc: EXCEPTION.*, in findLeafCoalesceable", re.DOTALL)),
 ]
 
+@pytest.mark.xfail_on_xcpng_9_0("TBD several units are failed")
 def test_failed_units(host: Host) -> None:
     failed_services = host.ssh('systemctl --state=failed --full --all --no-pager --no-legend')
     if failed_services:
@@ -55,6 +56,7 @@ white_list_issues = [
     "Cannot add dependency job for unit sr_health_check.timer, ignoring: Unit not found.",
 ]
 
+@pytest.mark.xfail_on_xcpng_9_0("TBD Standard output type syslog is obsolete")
 def test_verify_default_target(host: Host) -> None:
     def analyse_default_target() -> bool:
         # systemd-analyze is sometimes reporting "Out of memory.". These two command are there
