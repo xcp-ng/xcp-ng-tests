@@ -59,7 +59,7 @@ def test_access_links(host: Host, command_id: str, url_id: str) -> None:
 
 # Maps each URL to a dict of expected exit codes per command.
 TEST_URLS: dict[str, dict[str, int]] = {
-    "ftp://ftp.slackware.com/welcome.msg": {"curl": 0, "wget": 0},  # in wget-1 not 2
+    "ftp://ftp.aminet.net/MOTD": {"curl": 0, "wget": 0},  # in wget-1 not 2
     "http://badssl.com/": {"curl": 0, "wget": 0}, # HTTP/1.1 200 OK
     "http://example.tld": {"curl": 6, "wget": 4},  # unresolvable
     "https://dv-g3b-aaa-emudhra.we-have-a-problem.com/": {"curl": 60, "wget": 5},  # test ca-certificates
