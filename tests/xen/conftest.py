@@ -52,7 +52,7 @@ def xtf_runner(host_with_git_and_gcc_and_py3: Host) -> Generator[str, None, None
     try:
         host.execute_script(f"""set -eux
 cd {tmp_dir}
-git clone git://xenbits.xen.org/xtf.git
+git clone -b vml/xtf-runner-console-race https://github.com/xcp-ng/xtf.git
 cd xtf
 make -j$(nproc)
 """)
