@@ -16,6 +16,11 @@ from tests.storage import (
     XVACompression,
     coalesce_integrity,
     full_vdi_write,
+    import_running_vm,
+    live_resize_integrity,
+    live_resize_paused_vm,
+    live_resize_refused,
+    live_resize_refused_during_migration,
     try_to_create_sr_with_missing_device,
     vdi_export_import,
     vdi_is_open,
@@ -25,6 +30,8 @@ from tests.storage import (
 
 # Requirements:
 # - one XCP-ng host with an additional unused disk for the SR
+# - a second host with a local SR for the live resize storage migration and non-master (EXT SR) tests
+# - sm, blktap and xapi with live VDI resize (see LIVE_RESIZE_MIN_VERSIONS) for the live resize tests
 
 @pytest.mark.usefixtures("ext_sr")
 class TestEXTSR:
@@ -93,6 +100,45 @@ class TestEXTSR:
         with pytest.raises(SSHCommandFailed) as excinfo:
             ext_sr.create_vdi(virtual_size=MAX_VDI_SIZE[image_format] + 1)
         assert 'VDI Invalid size' in excinfo.value.stdout
+
+    @pytest.mark.small_vm
+    @pytest.mark.usefixtures('online_vdi_resize')
+    @pytest.mark.parametrize("cbt", [False, True], ids=["no_cbt", "cbt"])
+    def test_live_resize_vdi(self, storage_test_vm: VM, ext_sr: SR, image_format: ImageFormat,
+                             interrupt_shield: InterruptShield, cbt: bool) -> None:
+        live_resize_integrity(storage_test_vm, ext_sr, image_format, interrupt_shield, cbt=cbt)
+
+    @pytest.mark.small_vm
+    @pytest.mark.usefixtures('online_vdi_resize')
+    def test_live_resize_vdi_refused(self, storage_test_vm: VM, ext_sr: SR, image_format: ImageFormat,
+                                     interrupt_shield: InterruptShield) -> None:
+        live_resize_refused(storage_test_vm, ext_sr, image_format, interrupt_shield)
+
+    @pytest.mark.small_vm
+    @pytest.mark.usefixtures('online_vdi_resize')
+    def test_live_resize_vdi_paused_vm(self, vm_on_ext_sr: VM, ext_sr: SR, image_format: ImageFormat,
+                                       interrupt_shield: InterruptShield) -> None:
+        live_resize_paused_vm(vm_on_ext_sr, ext_sr, image_format, interrupt_shield)
+
+    @pytest.mark.small_vm
+    @pytest.mark.usefixtures('online_vdi_resize')
+    def test_live_resize_vdi_during_storage_migration(self, host: Host, hostA2: Host, local_sr_on_hostA2: SR,
+                                                      ext_sr: SR, vm_ref: str, image_format: ImageFormat,
+                                                      interrupt_shield: InterruptShield) -> None:
+        vm = import_running_vm(host, vm_ref, ext_sr, interrupt_shield)
+        live_resize_refused_during_migration(vm, ext_sr, image_format, interrupt_shield, dest_host=hostA2,
+                                             dest_sr=local_sr_on_hostA2)
+
+    @pytest.mark.small_vm
+    @pytest.mark.usefixtures('online_vdi_resize')
+    def test_live_resize_vdi_on_slave(self, hostA2: Host, local_sr_on_hostA2: SR, vm_ref: str,
+                                      image_format: ImageFormat, interrupt_shield: InterruptShield) -> None:
+        # not ext_sr: the SR and the tapdisk are on the slave, the resize is requested on the master
+        sr = local_sr_on_hostA2
+        if sr.get_type() != 'ext':
+            pytest.skip(f"the local SR of {hostA2} isn't an EXT SR")
+        vm = import_running_vm(hostA2, vm_ref, sr, interrupt_shield)
+        live_resize_integrity(vm, sr, image_format, interrupt_shield, cbt=True, reboot=True)
 
     # *** tests with reboots (longer tests).
 

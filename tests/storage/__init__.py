@@ -1,3 +1,13 @@
+from .live_resize import (
+    LVM_INFLATE_FISTPOINTS,
+    import_running_vm,
+    live_resize_failure,
+    live_resize_integrity,
+    live_resize_paused_vm,
+    live_resize_refused,
+    live_resize_refused_during_migration,
+    start_vm,
+)
 from .storage import (
     CoalesceOperation,
     XVACompression,

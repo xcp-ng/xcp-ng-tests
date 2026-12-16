@@ -5,8 +5,9 @@ import pytest
 import logging
 
 from lib import config
-from lib.common import randid
+from lib.common import MAX_VDI_SIZE, randid, skip_if_package_older_than
 from lib.host import Host
+from lib.vdi import ImageFormat
 from lib.vm import VM
 from tests.storage import install_randstream
 
@@ -24,6 +25,24 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
 def storage_test_vm(running_unix_vm: VM) -> Generator[VM, None, None]:
     install_randstream(running_unix_vm)
     yield running_unix_vm
+
+# test builds with live resize; replace with the first released versions
+LIVE_RESIZE_MIN_VERSIONS = {
+    'sm': '3.2.12-25.3.0.resizeonline.17',
+    'blktap': '3.55.5-12.4.0.resizeonline.8',
+    'xapi-core': '26.1.23-2.1.0.resizeonline.1',
+}
+
+@pytest.fixture(scope='session')
+def online_vdi_resize(host: Host, image_format: ImageFormat) -> None:
+    """Skip the live resize tests before their SR and VMs are set up."""
+    if image_format not in MAX_VDI_SIZE:
+        pytest.skip(f"the live resize tests don't support {image_format} images")
+    for h in host.pool.hosts:
+        for package, version in LIVE_RESIZE_MIN_VERSIONS.items():
+            skip_if_package_older_than(h, package, version)
+    if 'VDI_RESIZE_ONLINE' not in host.xe('sm-list', {'params': 'features'}, minimal=True):
+        pytest.skip("no SM driver advertises VDI_RESIZE_ONLINE")
 
 @pytest.fixture()
 def temp_large_dir(host: Host) -> Generator[str, None, None]:

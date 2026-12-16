@@ -16,6 +16,11 @@ from tests.storage import (
     XVACompression,
     coalesce_integrity,
     full_vdi_write,
+    import_running_vm,
+    live_resize_integrity,
+    live_resize_paused_vm,
+    live_resize_refused,
+    live_resize_refused_during_migration,
     vdi_export_import,
     vdi_is_open,
     vdi_on_boot_reset,
@@ -27,6 +32,8 @@ from .conftest import POOL_NAME
 # Requirements:
 # - one XCP-ng host >= 8.2 with an additional unused disk for the SR
 # - access to XCP-ng RPM repository from the host
+# - a second host with a local SR for the live resize test with a storage migration
+# - sm, blktap and xapi with live VDI resize (see LIVE_RESIZE_MIN_VERSIONS) for the live resize tests
 
 @pytest.mark.usefixtures("zpool_vol0")
 class TestZFSSR:
@@ -99,6 +106,34 @@ class TestZFSSR:
     @pytest.mark.small_vm
     def test_vdi_on_boot_reset(self, vm_on_zfs_sr: VM, interrupt_shield: InterruptShield) -> None:
         vdi_on_boot_reset(vm_on_zfs_sr, interrupt_shield)
+
+    @pytest.mark.small_vm
+    @pytest.mark.usefixtures('online_vdi_resize')
+    @pytest.mark.parametrize("cbt", [False, True], ids=["no_cbt", "cbt"])
+    def test_live_resize_vdi(self, storage_test_vm: VM, zfs_sr: SR, image_format: ImageFormat,
+                             interrupt_shield: InterruptShield, cbt: bool) -> None:
+        live_resize_integrity(storage_test_vm, zfs_sr, image_format, interrupt_shield, cbt=cbt)
+
+    @pytest.mark.small_vm
+    @pytest.mark.usefixtures('online_vdi_resize')
+    def test_live_resize_vdi_refused(self, storage_test_vm: VM, zfs_sr: SR, image_format: ImageFormat,
+                                     interrupt_shield: InterruptShield) -> None:
+        live_resize_refused(storage_test_vm, zfs_sr, image_format, interrupt_shield)
+
+    @pytest.mark.small_vm
+    @pytest.mark.usefixtures('online_vdi_resize')
+    def test_live_resize_vdi_paused_vm(self, vm_on_zfs_sr: VM, zfs_sr: SR, image_format: ImageFormat,
+                                       interrupt_shield: InterruptShield) -> None:
+        live_resize_paused_vm(vm_on_zfs_sr, zfs_sr, image_format, interrupt_shield)
+
+    @pytest.mark.small_vm
+    @pytest.mark.usefixtures('online_vdi_resize')
+    def test_live_resize_vdi_during_storage_migration(self, host: Host, hostA2: Host, local_sr_on_hostA2: SR,
+                                                      zfs_sr: SR, vm_ref: str, image_format: ImageFormat,
+                                                      interrupt_shield: InterruptShield) -> None:
+        vm = import_running_vm(host, vm_ref, zfs_sr, interrupt_shield)
+        live_resize_refused_during_migration(vm, zfs_sr, image_format, interrupt_shield, dest_host=hostA2,
+                                             dest_sr=local_sr_on_hostA2)
 
     # *** tests with reboots (longer tests).
 

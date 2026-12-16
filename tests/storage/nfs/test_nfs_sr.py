@@ -14,6 +14,11 @@ from tests.storage import (
     XVACompression,
     coalesce_integrity,
     full_vdi_write,
+    live_resize_integrity,
+    live_resize_paused_vm,
+    live_resize_refused,
+    live_resize_refused_during_migration,
+    start_vm,
     vdi_export_import,
     vdi_is_open,
     vdi_on_boot_reset,
@@ -22,6 +27,8 @@ from tests.storage import (
 
 # Requirements:
 # - one XCP-ng host >= 8.0 with an additional unused disk for the SR
+# - a second host for the live resize tests with a live migration and on a non-master host
+# - sm, blktap and xapi with live VDI resize (see LIVE_RESIZE_MIN_VERSIONS) for the live resize tests
 
 # Make sure this fixture is called before the parametrized one
 @pytest.mark.usefixtures('image_format')
@@ -122,6 +129,43 @@ class TestNFSSR:
         with pytest.raises(SSHCommandFailed) as excinfo:
             nfs_sr.create_vdi(virtual_size=MAX_VDI_SIZE[image_format] + 1)
         assert 'VDI Invalid size' in excinfo.value.stdout
+
+    @pytest.mark.small_vm
+    @pytest.mark.usefixtures('online_vdi_resize')
+    @pytest.mark.parametrize('dispatch_nfs', ['nfs_sr', 'nfs4_sr'], ids=['cbt-nfs_sr', 'cbt-nfs4_sr'], indirect=True)
+    def test_live_resize_vdi(self, storage_test_vm: VM, dispatch_nfs: SR, image_format: ImageFormat,
+                             interrupt_shield: InterruptShield) -> None:
+        live_resize_integrity(storage_test_vm, dispatch_nfs, image_format, interrupt_shield, cbt=True)
+
+    @pytest.mark.small_vm
+    @pytest.mark.usefixtures('online_vdi_resize')
+    def test_live_resize_vdi_refused(self, storage_test_vm: VM, nfs_sr: SR, image_format: ImageFormat,
+                                     interrupt_shield: InterruptShield) -> None:
+        live_resize_refused(storage_test_vm, nfs_sr, image_format, interrupt_shield)
+
+    @pytest.mark.small_vm
+    @pytest.mark.usefixtures('online_vdi_resize')
+    def test_live_resize_vdi_paused_vm(self, vm_on_nfs_sr: VM, nfs_sr: SR, image_format: ImageFormat,
+                                       interrupt_shield: InterruptShield) -> None:
+        live_resize_paused_vm(vm_on_nfs_sr, nfs_sr, image_format, interrupt_shield)
+
+    @pytest.mark.small_vm
+    @pytest.mark.usefixtures('online_vdi_resize')
+    def test_live_resize_vdi_on_slave(self, hostA2: Host, vm_on_nfs_sr: VM, nfs_sr: SR, image_format: ImageFormat,
+                                      interrupt_shield: InterruptShield) -> None:
+        # SM runs the resize on the master, while the tapdisk to pause runs on the slave
+        vm = vm_on_nfs_sr
+        start_vm(vm, hostA2, interrupt_shield)
+        live_resize_integrity(vm, nfs_sr, image_format, interrupt_shield, cbt=True, reboot=True)
+
+    @pytest.mark.small_vm
+    @pytest.mark.usefixtures('online_vdi_resize')
+    def test_live_resize_vdi_during_migration(self, host: Host, hostA2: Host, vm_on_nfs_sr: VM, nfs_sr: SR,
+                                              image_format: ImageFormat,
+                                              interrupt_shield: InterruptShield) -> None:
+        vm = vm_on_nfs_sr
+        start_vm(vm, host, interrupt_shield)
+        live_resize_refused_during_migration(vm, nfs_sr, image_format, interrupt_shield, dest_host=hostA2)
 
     @pytest.mark.small_vm
     # Make sure this fixture is called before the parametrized one
