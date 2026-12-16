@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import pytest
 
+from packaging import version
+
 from lib.commands import SSHCommandFailed
 from lib.common import MAX_VDI_SIZE, InterruptShield, vm_image, wait_for
 from lib.host import Host
@@ -30,6 +32,11 @@ from tests.storage import (
 class TestLVMOISCSISR:
     @pytest.mark.quicktest
     def test_quicktest(self, lvmoiscsi_sr: SR) -> None:
+        # On XCP-ng 9.0, quicktest checks the size of a VDI plugged in the dom0 of another host by reading
+        # /sys/block/nbdX/size on the master. The nbd devices exist on all the hosts, so it reads 0 and fails
+        # whenever it picks a host other than the master.
+        if lvmoiscsi_sr.pool.master.xcp_version >= version.parse("8.99"):
+            pytest.skip("TBD quicktest reads the dom0 VDI size on the master instead of the host it plugs it in")
         lvmoiscsi_sr.run_quicktest()
 
     def test_vdi_is_not_open(self, vdi_on_lvmoiscsi_sr: VDI) -> None:
