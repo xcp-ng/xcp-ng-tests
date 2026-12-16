@@ -41,6 +41,7 @@ TCP_TIMESTAMP = 24
 TCP_RECV_QUEUE = 1
 TCP_SEND_QUEUE = 2
 TCPI_OPT_TIMESTAMPS = 1
+IPV6_DSTOPTS = 59
 SIOCINQ = 0x541B
 TH_FIN = 0x01
 TH_PSH = 0x08
@@ -696,6 +697,57 @@ def cmd_tcp_fin_coalesce(addr: str, extra_fins: int) -> None:
           "%d FIN(s) coalesced after the first one, SIOCINQ is %d at EOF: vulnerable to CVE-2026-143152"
           % (excess, inq))
 
+# Destination options header holding a single 4-byte PadN option (8 bytes, the kernel fills the next header field)
+DSTOPTS_PADN = b"\x00\x00\x01\x04\x00\x00\x00\x00"
+
+def cmd_ipv6_gso_send(dst: str, port: int, size: int, exthdr: int, secs: int) -> None:
+    """
+    Send `size` bytes over TCP to [dst]:port in 64 KiB writes, with an IPv6 destination options header on every
+    packet if `exthdr`, then wait for the receiver to close the connection. Report the TCP retransmissions, which a
+    path dropping GSO packets causes many of, and fail if it doesn't complete within `secs` seconds.
+    """
+    s = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+    if exthdr:
+        # Before connect(), so that the MSS accounts for the extension header
+        s.setsockopt(socket.IPPROTO_IPV6, IPV6_DSTOPTS, DSTOPTS_PADN)
+    s.settimeout(10)
+    start = time.time()
+    while True:
+        try:
+            s.connect((dst, port))
+            break
+        except ConnectionRefusedError:
+            if time.time() > start + 10:
+                raise
+            time.sleep(0.2)
+
+    start = time.time()
+    deadline = start + secs
+    block = bytes(1 << 16)
+    sent, eof = 0, False
+    try:
+        while sent < size and time.time() < deadline:
+            s.sendall(block[:min(size - sent, len(block))])
+            sent += min(size - sent, len(block))
+        if sent == size:
+            s.shutdown(socket.SHUT_WR)
+            # The receiver closes its end once it has read everything
+            while time.time() < deadline:
+                if not s.recv(4096):
+                    eof = True
+                    break
+    except socket.timeout:
+        pass
+    elapsed = time.time() - start
+    info = s.getsockopt(socket.IPPROTO_TCP, TCP_INFO, 104)
+    snd_mss = struct.unpack_from("I", info, 16)[0]
+    total_retrans = struct.unpack_from("I", info, 100)[0]
+    s.close()
+
+    INFO.append({"exthdr": exthdr, "sent": sent, "eof": eof, "secs": round(elapsed, 2), "snd_mss": snd_mss,
+                 "total_retrans": total_retrans})
+    check(sent == size and eof, "only %d of %d bytes sent and acknowledged in %ds" % (sent, size, secs))
+
 # ---------------------------------------------------------------------------------------------------------------------
 
 COMMANDS = {
@@ -710,6 +762,7 @@ COMMANDS = {
     "tcp-clients": (cmd_tcp_clients, (str, int, float, int)),
     "tcp-churn": (cmd_tcp_churn, (str, int, float, int)),
     "tcp-fin-coalesce": (cmd_tcp_fin_coalesce, (str, int)),
+    "ipv6-gso-send": (cmd_ipv6_gso_send, (str, int, int, int, int)),
 }  # type: Dict[str, Tuple[Any, Tuple[Any, ...]]]
 
 def main() -> None:
