@@ -34,6 +34,7 @@ from lib.common import (
     vm_image,
     wait_for,
 )
+from lib.extensions import extension_module, present_extensions, undeclared_extension_dirs
 from lib.host import Host
 from lib.netutil import is_ipv6
 from lib.pool import Pool
@@ -67,8 +68,12 @@ class SplitCommaAction(Action):
             items.extend([v.strip() for v in values.split(",") if v.strip()])
         setattr(namespace, self.dest, items)
 
-# Ctrl+C doesn't interrupt a fixture setup or teardown in progress
-pytest_plugins = ["lib.graceful_interrupt"]
+# Ctrl+C doesn't interrupt a fixture setup or teardown in progress. The extensions present add their
+# hooks, such as their options (see lib/extensions.py).
+pytest_plugins = ["lib.graceful_interrupt"] + [extension_module(name) for name in present_extensions()]
+
+# Without its extension.py, the tests of an extension that isn't declared would miss their options and jobs
+collect_ignore = undeclared_extension_dirs()
 
 # pytest hooks
 
@@ -855,6 +860,33 @@ def running_vm(started_vm: VM) -> VM:
     vm = started_vm
     wait_for(vm.is_ssh_up, "> Wait for VM SSH up")
     return vm
+
+@pytest.fixture(scope='function')
+def vm_with_vcpu_count(request: pytest.FixtureRequest, imported_vm: VM) -> Generator[VM, None, None]:
+    """
+    Clone the imported VM and set it up with a given vCPU count (default: 128).
+
+    The count can be overridden via indirect parametrization:
+        @pytest.mark.parametrize('vm_with_vcpu_count', [n], indirect=True)
+    """
+    vcpu_count = getattr(request, 'param', 128)
+    vm = imported_vm.clone()
+    try:
+        assert vm.is_halted(), "The VM must not be running to set vCPU parameters"
+        vm.param_set('platform', 'true', key='vcpu-unrestricted')
+        # XAPI requires VCPUs-at-startup <= VCPUs-max at each step: lower VCPUs-at-startup first
+        # when reducing the count of a VM with more vCPUs
+        if vcpu_count < int(vm.param_get('VCPUs-at-startup')):
+            vm.param_set('VCPUs-at-startup', str(vcpu_count))
+            vm.param_set('VCPUs-max', str(vcpu_count))
+        else:
+            vm.param_set('VCPUs-max', str(vcpu_count))
+            vm.param_set('VCPUs-at-startup', str(vcpu_count))
+    except Exception:
+        vm.destroy()
+        raise
+    yield vm
+    vm.destroy()
 
 @pytest.fixture(scope='module')
 def unix_vm(imported_vm: VM) -> Generator[VM, None, None]:
