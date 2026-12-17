@@ -151,7 +151,10 @@ class TestLinstorSR:
             f"of={lv_path}",
             "bs=4096",
             # Lower values seem to go undetected sometimes
-            "count=10000"  # ~40MB
+            "count=10000",  # ~40MB
+            # DRBD verify reads the backing device, not dom0's page cache:
+            # the corruption must be on disk before it runs.
+            "conv=fsync",
         ]))
         yield vdi_host, vm, volume_name
 
@@ -172,26 +175,16 @@ class TestLinstorSR:
         except StopIteration:
             pytest.fail("Could not find an UpToDate peer host")
 
-        corrupted = None
-        max_attempts = 3
-        # Attempting several times since testing revealed `drbdadm verify` can be flaky
-        for attempt in range(1, max_attempts + 1):
-            logging.info("`drbdadm verify` attempt %d/%d", attempt, max_attempts)
-            logging.info("[%s] Running DRBD verify for %s...", other_host, resource_name)
-            other_host.ssh(shlex.join(["drbdadm", "verify", f"{resource_name}:{hostname}/0"]))
-            wait_drbd_sync(other_host, resource_name)
+        logging.info("[%s] Running DRBD verify for %s...", other_host, resource_name)
+        other_host.ssh(shlex.join(["drbdadm", "verify", f"{resource_name}:{hostname}/0"]))
+        wait_drbd_sync(other_host, resource_name)
 
-            corrupted_resources = get_corrupted_resources(other_host, resource_name)
-            if not corrupted_resources:
-                logging.warning("No corrupted resources found on attempt #%d", attempt)
-                continue
-            for res_name, peer_name, out_of_sync in corrupted_resources:
-                if res_name == resource_name and peer_name == hostname:
-                    corrupted = (res_name, peer_name, out_of_sync)
-            if corrupted:
-                break
+        corrupted = None
+        for res_name, peer_name, out_of_sync in get_corrupted_resources(other_host, resource_name):
+            if res_name == resource_name and peer_name == hostname:
+                corrupted = (res_name, peer_name, out_of_sync)
         if not corrupted:
-            pytest.fail(f"Failed to identify corrupted resource after {max_attempts} attempts")
+            pytest.fail(f"We did not detect the expected corruption of `{resource_name}` on `{hostname}`")
 
         logging.info("Invalidating remote resource `%s`...", resource_name)
         other_host.ssh(shlex.join([
