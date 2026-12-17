@@ -21,13 +21,20 @@ class TestGlusterFSSRCreateDestroy:
     and VM import.
     """
 
-    def test_create_glusterfs_sr_without_gluster(self, host: Host, glusterfs_device_config: dict[str, str]) -> None:
+    def test_create_glusterfs_sr_without_gluster(
+        self,
+        host: Host,
+        glusterfs_device_config: dict[str, str],
+        image_format: ImageFormat,
+    ) -> None:
         # This test must be the first in the series in this module
         assert not host.file_exists('/usr/sbin/glusterd'), \
             "glusterd must not be installed on the host at the beginning of the tests"
         sr = None
         try:
-            sr = host.sr_create('glusterfs', "GlusterFS-SR-test", glusterfs_device_config, shared=True)
+            sr = host.sr_create('glusterfs', "GlusterFS-SR-test",
+                                glusterfs_device_config | {'preferred-image-formats': image_format},
+                                shared=True)
         except Exception:
             logging.info("SR creation failed, as expected.")
         if sr is not None:
