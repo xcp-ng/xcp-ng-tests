@@ -18,6 +18,8 @@ from lib.vm import VM
 # - A Linux UEFI VM to import
 # - The UEFI VM must have `efitools` installed (and `util-linux` for Alpine VM)
 
+pytestmark = pytest.mark.xfail_on_xcpng_9_0("TBD Secure Boot is not supported yet on XCP-ng 9.0")
+
 def set_and_assert_var(vm: VM, cert: Certificate, new: bytes, should_pass: bool) -> None:
     var = 'myvariable'
 

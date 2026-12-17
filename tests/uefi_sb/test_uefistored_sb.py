@@ -34,7 +34,10 @@ from typing import Generator
 # - A UEFI VM to import
 #   Some tests are Linux-only and some tests are Windows-only.
 
-pytestmark = pytest.mark.default_vm('mini-linux-x86_64-uefi')
+pytestmark = [
+    pytest.mark.default_vm('mini-linux-x86_64-uefi'),
+    pytest.mark.xfail_on_xcpng_9_0("TBD Secure Boot is not supported yet on XCP-ng 9.0"),
+]
 
 @pytest.mark.small_vm
 @pytest.mark.usefixtures("host_less_than_8_3")

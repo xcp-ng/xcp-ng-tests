@@ -25,7 +25,10 @@ from typing import Generator
 # - hostB1: XCP-ng host >= 8.3
 #   This host will be joined and ejected from pool A, it means its state will be completely reinitialized from scratch
 
-pytestmark = pytest.mark.default_vm('mini-linux-x86_64-uefi')
+pytestmark = [
+    pytest.mark.default_vm('mini-linux-x86_64-uefi'),
+    pytest.mark.xfail_on_xcpng_9_0("TBD Secure Boot is not supported yet on XCP-ng 9.0"),
+]
 
 @pytest.mark.usefixtures("host_at_least_8_3", "hostA2")
 class TestPoolToDiskCertPropagationToAllHosts:

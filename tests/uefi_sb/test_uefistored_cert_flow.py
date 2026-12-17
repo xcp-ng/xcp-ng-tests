@@ -24,7 +24,10 @@ from typing import Generator
 #   with UEFI certs either absent, or present and consistent (state will be saved and restored)
 #   Ideally master of a pool with 2 hosts or more
 
-pytestmark = pytest.mark.default_vm('mini-linux-x86_64-uefi')
+pytestmark = [
+    pytest.mark.default_vm('mini-linux-x86_64-uefi'),
+    pytest.mark.xfail_on_xcpng_9_0("TBD Secure Boot is not supported yet on XCP-ng 9.0"),
+]
 
 def install_certs_to_disks(pool: Pool, certs_dict: dict[str, EFIAuth], keys: list[str]) -> None:
     for host in pool.hosts:
