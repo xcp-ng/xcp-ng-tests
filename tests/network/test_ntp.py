@@ -62,6 +62,13 @@ class Chrony(NtpService):
 def host_ntp_mode(host: Host, value: NtpMode | None = None) -> NtpMode:
     old = host.param_get('ntp-mode')
 
+    # safebed for ntp-mode=Custom: ensure ntp-custom-servers is set when in Custom mode
+    # we are fixing it at read-time, in order to properly raise errors at write-time (wrong query)
+    if old == NtpMode.Custom and len(host_ntp_custom_servers(host)) == 0:
+        # XAPI doesn't allow setting such configuration
+        logging.warn(f"Incoherent state for Host.ntp-mode detected (uuid={host.uuid})")
+        old = NtpMode.Disabled
+
     if value is not None and value != old:
         logging.info(f"Setting ntp-mode: {old}->{value}")
         host.param_set('ntp-mode', value)
