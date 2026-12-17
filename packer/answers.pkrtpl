@@ -1,0 +1,25 @@
+# Answer file for setup-alpine; `setup-alpine -c <file>` writes one with every option.
+# It configures the live system only (DISKOPTS=none): the build adds packages and
+# services to it, then installs it to the disk with setup-disk.
+KEYMAPOPTS=none
+HOSTNAMEOPTS=alpine-ci
+DEVDOPTS=mdev
+INTERFACESOPTS="auto lo
+iface lo inet loopback
+iface lo inet6 loopback
+
+auto eth0
+iface eth0 inet dhcp
+iface eth0 inet6 auto
+"
+TIMEZONEOPTS=Europe/Paris
+PROXYOPTS=none
+APKREPOSOPTS="${mirror}/main ${mirror}/community"
+USEROPTS=none
+SSHDOPTS=openssh
+ROOTSSHKEY="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMnN/wVdQqHA8KsndfrLS7fktH/IEgxoa533efuXR6rw XCP-ng CI
+ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQDKz9uQOoxq6Q0SQ0XTzQHhDolvuo/7EyrDZsYQbRELhcPJG8MT/o5u3HyJFhIP2+HqBSXXgmqRPJUkwz9wUwb2sUwf44qZm/pyPUWOoxyVtrDXzokU/uiaNKUMhbnfaXMz6Ogovtjua63qld2+ZRXnIgrVtYKtYBeu/qKGVSnf4FTOUKl1w3uKkr59IUwwAO8ay3wVnxXIHI/iJgq6JBgQNHbn3C/SpYU++nqL9G7dMyqGD36QPFuqH/cayL8TjNZ67TgAzsPX8OvmRSqjrv3KFbeSlpS/R4enHkSemhgfc8Z2f49tE7qxWZ6x4Uyp5E6ur37FsRf/tEtKIUJGMRXN XCP-ng CI"
+NTPOPTS=chrony
+DISKOPTS=none
+LBUOPTS=none
+APKCACHEOPTS=none
