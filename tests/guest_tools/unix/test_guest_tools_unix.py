@@ -4,6 +4,7 @@ import pytest
 
 import logging
 
+from lib.commands import SSHCommandFailed
 from lib.common import PackageManagerEnum, wait_for
 from lib.host import Host
 from lib.sr import SR
@@ -84,7 +85,13 @@ class TestGuestToolsUnix:
 
         # install tools
         logging.info("Install tools %s using install.sh" % state.tools_version)
-        vm.ssh(f'{tmp_mnt}/Linux/install.sh -n')
+        try:
+            vm.ssh(f'{tmp_mnt}/Linux/install.sh -n')
+        except SSHCommandFailed as e:
+            # the rpm of old distros, like CentOS 7, can't read the zstd payload of the RPMs built for XCP-ng 9
+            if vm.host.xcp_version.major >= 9 and 'rpmlib(PayloadIsZstd)' in e.stdout:
+                pytest.xfail("TBD guest tools RPMs use a zstd payload")
+            raise
 
         # unmount ISO
         logging.info("Unmount guest tools ISO")

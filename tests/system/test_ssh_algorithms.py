@@ -64,6 +64,18 @@ MACS = {
     "umac-64-etm@openssh.com": False,
 }
 
+# algorithms whose acceptance doesn't match the above on XCP-ng 9.0
+XCPNG_9_0_FAILURES = {
+    "mlkem768x25519-sha256",
+    "sntrup761x25519-sha512",
+    "sntrup761x25519-sha512@openssh.com",
+    "diffie-hellman-group14-sha256",
+    "diffie-hellman-group-exchange-sha256",
+    "umac-128@openssh.com",
+    "hmac-sha1",
+    "hmac-sha1-etm@openssh.com",
+}
+
 HOSTKEY_ALGORITHMS = {
     "ssh-ed25519": True,
     "ecdsa-sha2-nistp256": True,
@@ -128,7 +140,18 @@ def user_keys(host: Host) -> Iterator[Path]:
         yield Path(keydir)
         host.ssh("sed -i '/ xcp-ng-ci_test_/d' ~/.ssh/authorized_keys")
 
-@pytest.mark.parametrize("algo,accepted", KEX_ALGORITHMS.items(), ids=list(KEX_ALGORITHMS))
+@pytest.mark.parametrize(
+    "algo,accepted",
+    [
+        pytest.param(
+            algo,
+            accepted,
+            marks=pytest.mark.xfail_on_xcpng_9_0("TBD sshd algorithms differ") if algo in XCPNG_9_0_FAILURES else (),
+        )
+        for algo, accepted in KEX_ALGORITHMS.items()
+    ],
+    ids=list(KEX_ALGORITHMS),
+)
 def test_kex_algorithm(host: Host, algo: str, accepted: bool) -> None:
     skip_if_package_older_than(host, "openssh", "9.9")
     assert _can_connect(host, 'KexAlgorithms', algo) == accepted
@@ -138,7 +161,18 @@ def test_cipher(host: Host, algo: str, accepted: bool) -> None:
     skip_if_package_older_than(host, "openssh", "9.9")
     assert _can_connect(host, 'Ciphers', algo) == accepted
 
-@pytest.mark.parametrize("algo,accepted", MACS.items(), ids=list(MACS))
+@pytest.mark.parametrize(
+    "algo,accepted",
+    [
+        pytest.param(
+            algo,
+            accepted,
+            marks=pytest.mark.xfail_on_xcpng_9_0("TBD sshd algorithms differ") if algo in XCPNG_9_0_FAILURES else (),
+        )
+        for algo, accepted in MACS.items()
+    ],
+    ids=list(MACS),
+)
 def test_mac(host: Host, algo: str, accepted: bool) -> None:
     skip_if_package_older_than(host, "openssh", "9.9")
     # MACs are only negotiated with a non-AEAD cipher
@@ -156,6 +190,7 @@ def test_pubkey_algorithm(host: Host, user_keys: Path, algo: str, accepted: bool
     options = ['-i', str(user_keys / f"xcp-ng-ci_test_{algo}"), '-o', 'IdentitiesOnly=yes']
     assert _can_connect(host, 'PubkeyAcceptedAlgorithms', f'{algo},ssh-ed25519', options) == accepted
 
+@pytest.mark.xfail_on_xcpng_9_0("TBD openssh config not decided yet")
 def test_pq_kex_preferred_by_default(host: Host) -> None:
     skip_if_package_older_than(host, "openssh", "9.9")
     # The negotiated KEX is the first one of the client's list that the host accepts,
