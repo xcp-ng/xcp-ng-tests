@@ -107,7 +107,9 @@ def test_curl_url(host: Host, url: str, expected_returncode: int) -> None:
 )
 def test_wget_url(host: Host, url: str, expected_returncode: int) -> None:
     """ Functional tests for wget package using sample URLs also try negative checks"""
-    result = host.ssh_with_result(f"wget --quiet --output-document=/dev/null {url}")
+    # By default, wget tries 20 times, and waits for the system's connection timeout on each address of the server each
+    # time. An unreachable server then blocks the test for more than an hour.
+    result = host.ssh_with_result(f"wget --quiet --timeout=10 --tries=2 --output-document=/dev/null {url}")
     assert result.returncode == expected_returncode, (
         f"wget returned {result.returncode} for {url} (expected {expected_returncode}).\n"
         f"stderr: {result.ssherr}"
