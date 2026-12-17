@@ -67,8 +67,8 @@ class SplitCommaAction(Action):
             items.extend([v.strip() for v in values.split(",") if v.strip()])
         setattr(namespace, self.dest, items)
 
-# Ctrl+C doesn't interrupt a fixture setup or teardown in progress
-pytest_plugins = ["lib.graceful_interrupt"]
+# Ctrl+C doesn't interrupt a fixture setup or teardown in progress, and the debugger can mark a failed test as xfail
+pytest_plugins = ["lib.graceful_interrupt", "lib.pdb_xfail"]
 
 # pytest hooks
 
