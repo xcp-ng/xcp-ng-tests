@@ -13,6 +13,7 @@ list means the check failed. If the process dies (for instance after a kernel oo
 """
 
 import errno
+import fcntl
 import hashlib
 import hmac
 import json
@@ -32,6 +33,19 @@ ALG_SET_KEY = 1
 ALG_SET_AEAD_AUTHSIZE = 5
 TCP_FASTOPEN = 23
 MSG_FASTOPEN = 0x20000000
+TCP_INFO = 11
+TCP_REPAIR = 19
+TCP_REPAIR_QUEUE = 20
+TCP_QUEUE_SEQ = 21
+TCP_TIMESTAMP = 24
+TCP_RECV_QUEUE = 1
+TCP_SEND_QUEUE = 2
+TCPI_OPT_TIMESTAMPS = 1
+SIOCINQ = 0x541B
+TH_FIN = 0x01
+TH_PSH = 0x08
+TH_ACK = 0x10
+U32 = 0xffffffff
 
 FAILURES = []  # type: List[str]
 INFO = []  # type: List[Any]
@@ -593,6 +607,95 @@ def cmd_tcp_churn(host: str, port: int, secs: float, nclients: int) -> None:
     time.sleep(0.5)
     cmd_tcp_clients(host, port, secs, nclients)
 
+def inet_checksum(data: bytes) -> int:
+    if len(data) % 2:
+        data += b"\0"
+    total = sum(struct.unpack("!%dH" % (len(data) // 2), data))
+    while total >> 16:
+        total = (total & 0xffff) + (total >> 16)
+    return ~total & 0xffff
+
+def ipv4_tcp_packet(addr: str, sport: int, dport: int, seq: int, ack: int, flags: int, payload: bytes,
+                    options: bytes) -> bytes:
+    """IPv4 + TCP packet from addr to addr, for a raw IPPROTO_RAW socket (the kernel fills IP checksum and ID)."""
+    a = socket.inet_aton(addr)
+    doff = (20 + len(options)) // 4
+    tcp = struct.pack("!HHIIBBHHH", sport, dport, seq & U32, ack & U32, doff << 4, flags, 65535, 0, 0) + options
+    pseudo = a + a + struct.pack("!BBH", 0, socket.IPPROTO_TCP, len(tcp) + len(payload))
+    tcp = tcp[:16] + struct.pack("!H", inet_checksum(pseudo + tcp + payload)) + tcp[18:]
+    ip = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(tcp) + len(payload), 0, 0x4000, 64, socket.IPPROTO_TCP, 0,
+                     a, a)
+    return ip + tcp + payload
+
+def repair_queue_seq(s: socket.socket, queue: int) -> int:
+    """Next sequence number of a TCP_REPAIR socket's send or receive queue."""
+    s.setsockopt(socket.IPPROTO_TCP, TCP_REPAIR_QUEUE, queue)
+    return s.getsockopt(socket.IPPROTO_TCP, TCP_QUEUE_SEQ) & U32
+
+def cmd_tcp_fin_coalesce(addr: str, extra_fins: int) -> None:
+    """
+    Check that TCP doesn't coalesce received segments that come after a FIN (CVE-2026-143152).
+
+    The client end of a loopback connection is put in repair mode, which keeps it quiet and gives its sequence
+    numbers. A raw socket then sends, as the client: one data byte with FIN after a one-byte hole, `extra_fins`
+    FIN-only segments each starting where the previous one ends, and the byte that fills the hole. A vulnerable
+    kernel merges the extra FINs into the first one in the out-of-order queue: rcv_nxt then moves one step further
+    for each of them, and tcp_inq() stays positive once the application has read everything up to EOF.
+    """
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind((addr, 0))
+    listener.listen(1)
+    dport = listener.getsockname()[1]
+    client = socket.create_connection((addr, dport), timeout=10)
+    server, _ = listener.accept()
+    server.settimeout(10)
+    sport = client.getsockname()[1]
+
+    timestamps = bool(client.getsockopt(socket.IPPROTO_TCP, TCP_INFO, 104)[5] & TCPI_OPT_TIMESTAMPS)
+    client.setsockopt(socket.IPPROTO_TCP, TCP_REPAIR, 1)
+    snd_nxt = repair_queue_seq(client, TCP_SEND_QUEUE)
+    ack = repair_queue_seq(client, TCP_RECV_QUEUE)
+    options = b""
+    if timestamps:
+        # A TSval at least as recent as the client's, so that the segments pass the server's PAWS check
+        tsval = (client.getsockopt(socket.IPPROTO_TCP, TCP_TIMESTAMP) + 1000) & U32
+        options = struct.pack("!BBBBII", 1, 1, 8, 10, tsval, 0)
+
+    raw = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_RAW)
+    segments = [(snd_nxt + 1, TH_ACK | TH_FIN, b"B")]
+    segments += [(snd_nxt + 3 + i, TH_ACK | TH_FIN, b"") for i in range(extra_fins)]
+    segments += [(snd_nxt, TH_ACK | TH_PSH, b"A")]
+    for seq, flags, payload in segments:
+        raw.sendto(ipv4_tcp_packet(addr, sport, dport, seq, ack, flags, payload, options), (addr, 0))
+
+    data, eof = b"", False
+    try:
+        while True:
+            d = server.recv(4096)
+            if not d:
+                eof = True
+                break
+            data += d
+    except socket.timeout:
+        pass
+    inq = struct.unpack("i", fcntl.ioctl(server.fileno(), SIOCINQ, b"\0" * 4))[0]
+    server.setsockopt(socket.IPPROTO_TCP, TCP_REPAIR, 1)
+    # 'A', 'B' and the first FIN
+    excess = (repair_queue_seq(server, TCP_RECV_QUEUE) - (snd_nxt + 3)) & U32
+    # Both ends are in repair mode: closing them sends nothing
+    for s in (raw, server, client, listener):
+        s.close()
+
+    INFO.append({"extra_fins": extra_fins, "timestamps": timestamps, "data": data.decode("ascii", "replace"),
+                 "eof": eof, "inq": inq, "rcv_nxt_excess": excess})
+    if data != b"AB" or not eof:
+        FAILURES.append("the injected segments were not received as expected (got %r, eof=%s): inconclusive"
+                        % (data, eof))
+        return
+    check(excess == 0 and inq == 0,
+          "%d FIN(s) coalesced after the first one, SIOCINQ is %d at EOF: vulnerable to CVE-2026-143152"
+          % (excess, inq))
+
 # ---------------------------------------------------------------------------------------------------------------------
 
 COMMANDS = {
@@ -606,6 +709,7 @@ COMMANDS = {
     "tcp-server": (cmd_tcp_server, (str, int, float)),
     "tcp-clients": (cmd_tcp_clients, (str, int, float, int)),
     "tcp-churn": (cmd_tcp_churn, (str, int, float, int)),
+    "tcp-fin-coalesce": (cmd_tcp_fin_coalesce, (str, int)),
 }  # type: Dict[str, Tuple[Any, Tuple[Any, ...]]]
 
 def main() -> None:
