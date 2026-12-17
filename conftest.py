@@ -398,7 +398,8 @@ def registered_xo_cli() -> None:
     # We just check that xo-cli is currently registered
     try:
         old_allow_xo_cli = _allow_xo_cli(True)
-        xo_cli('server.getAll')
+        version = xo_cli('system.getServerVersion').strip()
+        logging.info(f"XO server version {version}")
         _allow_xo_cli(old_allow_xo_cli)
     except Exception as e:
         pytest.fail(f"Check for registered xo_cli failed: {e}")
