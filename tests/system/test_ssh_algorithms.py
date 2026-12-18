@@ -152,8 +152,10 @@ def test_hostkey_algorithm(host: Host, algo: str, accepted: bool) -> None:
 @pytest.mark.parametrize("algo,accepted", PUBKEY_ALGORITHMS.items(), ids=list(PUBKEY_ALGORITHMS))
 def test_pubkey_algorithm(host: Host, user_keys: Path, algo: str, accepted: bool) -> None:
     skip_if_package_older_than(host, "openssh", "9.9")
+    # without the client's ssh config: ssh would offer its IdentityFile entries after the test key, even with
+    # IdentitiesOnly, and the host may accept one of them
     # the client also restricts host key algorithms to this list, so one matching a host key must remain
-    options = ['-i', str(user_keys / f"xcp-ng-ci_test_{algo}"), '-o', 'IdentitiesOnly=yes']
+    options = ['-F', '/dev/null', '-i', str(user_keys / f"xcp-ng-ci_test_{algo}"), '-o', 'IdentitiesOnly=yes']
     assert _can_connect(host, 'PubkeyAcceptedAlgorithms', f'{algo},ssh-ed25519', options) == accepted
 
 def test_pq_kex_preferred_by_default(host: Host) -> None:
