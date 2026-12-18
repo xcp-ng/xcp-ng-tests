@@ -49,9 +49,10 @@ class TestXenGuestAgent:
         logging.info("Removing xe-guest-utilities if present")
         if pkg_mgr == PackageManagerEnum.DNF:
             vm.ssh('rpm -qa | grep xe-guest-utilities | xargs --no-run-if-empty rpm -e')
-        elif pkg_mgr == PackageManagerEnum.APT_GET and \
-                vm.ssh_with_result('dpkg -l xe-guest-utilities').returncode == 0:
-            vm.ssh('apt-get remove -y xe-guest-utilities')
+        elif pkg_mgr == PackageManagerEnum.APT_GET:
+            if vm.ssh_with_result('dpkg -l xe-guest-utilities').returncode == 0:
+              vm.wait_for_apt_lock_release()
+              vm.ssh('apt-get remove -y xe-guest-utilities')
 
         if pkg_mgr == PackageManagerEnum.DNF:
             rpm_repo = xen_guest_agent_urls['rpm_repo']
