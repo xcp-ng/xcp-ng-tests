@@ -76,6 +76,7 @@ class TestRing0Tests:
     def test_xst_evtchn_unbind(self, host: Host, interrupt_shield: InterruptShield) -> None:
         do_execute_xst(host, "evtchn_unbind", interrupt_shield)
 
+    @pytest.mark.xfail_on_xcpng_9_0("TBD test-ring0 modules are built for another kernel version")
     def test_xst_get_user_pages(self, host: Host, interrupt_shield: InterruptShield) -> None:
         with interrupt_shield() as defer:
             host.ssh("modprobe xst_get_user_pages")
@@ -100,6 +101,7 @@ class TestRing0Tests:
         host.ssh("echo 1 > /sys/kernel/debug/xst/ioemu_msi/run")
         host.ssh("grep -q 'status: pass' /sys/kernel/debug/xst/ioemu_msi/results")
 
+    @pytest.mark.xfail_on_xcpng_9_0("TBD test-ring0 modules are built for another kernel version")
     @pytest.mark.usefixtures("host_at_least_8_3")
     def test_xst_livepatch(self, host_without_livepatch_loaded: Host, interrupt_shield: InterruptShield) -> None:
         """
