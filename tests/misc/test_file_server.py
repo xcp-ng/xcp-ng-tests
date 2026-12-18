@@ -25,6 +25,8 @@ def _header_equal(header: str, name: str, value: str) -> bool:
     regex = fr"{name}:\s?{re.escape(value)}"
     return re.match(regex, header) is not None
 
+# The firewall of XCP-ng 9.0 blocks the port 80 by default.
+@pytest.mark.usefixtures("host_less_than_9_0")
 def test_fileserver_redirect_https(host: Host) -> None:
     path = "/path/to/dir/file.txt"
     ip = wrap_ip(host.hostname_or_ip)
