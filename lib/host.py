@@ -964,7 +964,11 @@ s.close()
 
         devices: list[Host.BlockDeviceInfo] = []
 
-        raw = self.ssh(f'lsblk --pairs --bytes --output {LSBLK_FIELDS} --include {LSBLK_MAJOR_NUMBERS}')
+        # ssh merges stderr into the output: drop it, as old lsblk versions warn there about the hidden
+        # per-controller node of an NVMe disk ("lsblk: nvme0c65n1: unknown device name").
+        raw = self.ssh(
+            f'lsblk --pairs --bytes --output {LSBLK_FIELDS} --include {LSBLK_MAJOR_NUMBERS} 2>/dev/null'
+        )
         by_id_symlinks = self.disk_by_id_symlinks()
 
         def _split_keys(line: str) -> list[tuple[str, str]]:

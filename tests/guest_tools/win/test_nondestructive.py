@@ -2,17 +2,9 @@ from __future__ import annotations
 
 import pytest
 
-import logging
-
-from lib.common import strtobool, wait_for
 from lib.vm import VM
-from lib.windows import (
-    check_vm_clipboard,
-    check_vm_distro,
-    vif_has_rss,
-    wait_for_vm_running_and_ssh_up_without_tools,
-)
-from lib.windows.guest_tools import check_vm_driver_versions
+
+from .reliability import GuestToolsReliability, ToolsVM
 
 from typing import Any
 
@@ -56,80 +48,11 @@ from typing import Any
 #       │   └───XenDrivers-x64.msi
 #       └───testsign
 #           └───*.crt
+#
+# The tests themselves are in reliability.py, shared with test_preinstalled.py.
 
 
-@pytest.mark.multi_vms
-@pytest.mark.usefixtures("windows_vm")
-class TestGuestToolsWindowsNondestructive:
-    def test_drivers_detected(self, vm_install_test_tools_per_test_class: VM) -> None:
-        pass
-
-    @pytest.mark.parametrize("force", (False, True))
-    def test_vif_replug(self, vm_install_test_tools_per_test_class: VM, force: bool) -> None:
-        vm = vm_install_test_tools_per_test_class
-        for _iter in range(3):
-            vifs = vm.vifs()
-            for vif in vifs:
-                assert strtobool(vif.param_get("currently-attached"))
-                vif.unplug(force=force)
-                vif.plug()
-            wait_for(vm.is_ssh_up, "Wait for SSH up")
-
-    def test_rss(self, vm_install_test_tools_per_test_class: VM) -> None:
-        """
-        Receive-side scaling is known to be broken on some driver versions.
-
-        Test that RSS is functional for each NIC.
-        """
-        vm = vm_install_test_tools_per_test_class
-        vifs = vm.vifs()
-        for vif in vifs:
-            assert vif_has_rss(vif)
-
-    def test_reporting_after_xeniface_disable(
-        self, vm_install_test_tools_per_test_class: VM, guest_tools_iso: dict[str, Any]
-    ) -> None:
-        vm = vm_install_test_tools_per_test_class
-        for _iter in range(3):
-            logging.info("Disable Xeniface")
-            vm.execute_powershell_script(r'Disable-PnpDevice "XENBUS\VEN_XN&DEV_IFACE\_" -Confirm:$false')
-            vm.xenstore_rm("data/os_distro", accept_unknown_key=True)
-            logging.info("Enable Xeniface")
-            vm.execute_powershell_script(r'Enable-PnpDevice "XENBUS\VEN_XN&DEV_IFACE\_" -Confirm:$false')
-            check_vm_driver_versions(vm, guest_tools_iso)
-            check_vm_distro(vm)
-            check_vm_clipboard(vm)
-
-    def test_reporting_after_migration(
-        self, vm_install_test_tools_per_test_class: VM, guest_tools_iso: dict[str, Any]
-    ) -> None:
-        vm = vm_install_test_tools_per_test_class
-        residence = vm.get_residence_host()
-        for _iter in range(3):
-            vm.migrate(residence)
-            wait_for_vm_running_and_ssh_up_without_tools(vm)
-            check_vm_driver_versions(vm, guest_tools_iso)
-            check_vm_distro(vm)
-            check_vm_clipboard(vm)
-
-    def test_xenvbd_unmap(self, vm_install_test_tools_per_test_class: VM) -> None:
-        """Xenvbd must always advertise unmap to allow migration between backends with different discard support."""
-        vm = vm_install_test_tools_per_test_class
-        trim_supported = strtobool(
-            vm.execute_powershell_script(r'''$null -ne (fsutil fsinfo sectorInfo C: |
-Select-String "Trim Supported")''')
-        )
-        assert trim_supported
-
-    def test_xenvbd_ssd(self, vm_install_test_tools_per_test_class: VM) -> None:
-        """Xenvbd must always advertise as SSD to avoid unnecessary defragging by Windows."""
-        vm = vm_install_test_tools_per_test_class
-        is_ssd = strtobool(
-            # We have to filter Get-PhysicalDisk instead of piping directly from Get-Disk since direct Get-PhysicalDisk
-            # by ID doesn't work on Server 2016.
-            vm.execute_powershell_script(
-                r'''$disk = Get-Partition -DriveLetter ($Env:SystemDrive[0]) | Get-Disk;
-(Get-PhysicalDisk | Where-Object UniqueId -eq $disk.UniqueId).MediaType -eq "SSD"'''
-            )
-        )
-        assert is_ssd
+class TestGuestToolsWindowsNondestructive(GuestToolsReliability):
+    @pytest.fixture(scope="class")
+    def tools_vm(self, vm_install_test_tools_per_test_class: VM, guest_tools_iso: dict[str, Any]) -> ToolsVM:
+        return ToolsVM(vm_install_test_tools_per_test_class, guest_tools_iso.get("expected_versions"))

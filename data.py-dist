@@ -101,6 +101,19 @@ WIN_GUEST_TOOLS_ISOS = {
     # Add more guest tool ISOs here as needed
 }
 
+# Windows guest tools already installed in the VM given with --vm, for tests/guest_tools/win/test_preinstalled.py.
+# With empty expected_versions, the tests only check that the tools work.
+WIN_PREINSTALLED_TOOLS = {
+    "expected_versions": {
+        # PV-drivers-version keys and values to check, as in WIN_GUEST_TOOLS_ISOS
+        "xenbus": "XCP_ng 9.1.2.3",
+    },
+}
+
+# Number of iterations of the loops in the Windows guest tools reliability tests.
+# Raise it for stress runs.
+WIN_RELIABILITY_ITERATIONS = 3
+
 # Definition of ISO containing other guest tools to be tested
 OTHER_GUEST_TOOLS_ISO = {
     "name": "other-guest-tools-win.iso",

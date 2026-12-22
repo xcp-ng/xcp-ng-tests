@@ -13,7 +13,7 @@ from . import (
     wait_for_vm_xenvif_offboard,
 )
 
-from typing import Any
+from typing import Any, Mapping
 
 ERROR_SUCCESS = 0
 ERROR_INSTALL_FAILURE = 1603
@@ -83,13 +83,20 @@ def uninstall_guest_tools(vm: VM, action: PowerAction) -> None:
         wait_for_vm_xenvif_offboard(vm)
 
 
-def check_vm_driver_versions(vm: VM, guest_tools_iso: dict[str, Any]) -> None:
+def check_driver_versions(vm: VM, expected_versions: Mapping[str, str] | None) -> None:
     assert vm.are_windows_tools_working()
-    expected_versions = guest_tools_iso.get("expected_versions")
     if not expected_versions:
         return
 
     logging.info("Check driver versions")
+    mismatches = {}
     for key, expected in expected_versions.items():
-        actual = vm.param_get("PV-drivers-version", key).strip()
-        assert expected == actual
+        actual = vm.param_get("PV-drivers-version", key, accept_unknown_key=True)
+        actual = actual.strip() if actual is not None else None
+        if expected != actual:
+            mismatches[key] = (expected, actual)
+    assert not mismatches, f"PV-drivers-version mismatches, key: (expected, actual): {mismatches}"
+
+
+def check_vm_driver_versions(vm: VM, guest_tools_iso: dict[str, Any]) -> None:
+    check_driver_versions(vm, guest_tools_iso.get("expected_versions"))

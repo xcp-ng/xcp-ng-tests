@@ -919,6 +919,9 @@ Select-Object -ExpandProperty Problem"""
         # For now, make sure all of them share the same status since our tools do not support vendor devices anyway.
         statuses = output.splitlines()
         logging.debug(f"Installed Xen device status: {statuses}")
+        statuses = [x for x in statuses if x != "CM_PROB_USED_BY_DEBUGGER"]
+        if not statuses:
+            raise Exception("No Xen PV device found")
         if all(x == "CM_PROB_NONE" for x in statuses):
             return True
         elif all(x == "CM_PROB_FAILED_INSTALL" for x in statuses):

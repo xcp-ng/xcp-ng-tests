@@ -104,3 +104,38 @@ def vm_install_other_drivers(
     install_other_drivers(vm, other_tools_iso["name"], param)
     yield vm, param
     snapshot.revert()
+
+
+@pytest.fixture(scope="class")
+def vm_configure_xenplus_trace_logging(vm_install_test_tools_per_test_class: VM) -> None:
+    vm_install_test_tools_per_test_class.execute_powershell_script(
+        r"""$ErrorActionPreference = "Stop";
+$config = @'
+{
+    "Logging": {
+        "LogLevel": {
+            "Default": "Trace",
+            "Microsoft.Hosting.Lifetime": "Information"
+        },
+        "EventLog": {
+            "LogLevel": {
+                "Default": "Trace"
+            }
+        }
+    },
+    "ClipboardOptions": {
+        "UnsafeAllowAnySessionForTest": true
+    },
+    "DiskSpaceInfoOptions": {
+        "ReportIntervalMinutes": 2
+    }
+}
+'@
+$configPath = 'C:\Program Files\XCP-ng\Windows PV Drivers\xenplus\appsettings.user.json';
+Set-Content -Path $configPath -Value $config -Encoding UTF8;
+Restart-Service -Name xenplusXN -Force;
+$service = Get-Service -Name xenplusXN;
+$service.WaitForStatus(
+    [System.ServiceProcess.ServiceControllerStatus]::Running,
+    [TimeSpan]::FromSeconds(30))"""
+    )

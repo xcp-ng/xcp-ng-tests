@@ -931,7 +931,7 @@ def second_network(pytestconfig: pytest.Config, host: Host) -> str:
 
 @pytest.fixture(scope='module')
 def nfs_iso_device_config() -> dict[str, Any]:
-    return global_config.sr_device_config("NFS_ISO_DEVICE_CONFIG", required=['location'])
+    return global_config.sr_device_config("NFS_ISO_DEVICE_CONFIG")
 
 @pytest.fixture(scope='module')
 def cifs_iso_device_config() -> dict[str, Any]:
@@ -940,10 +940,13 @@ def cifs_iso_device_config() -> dict[str, Any]:
 @pytest.fixture(scope='module')
 def nfs_iso_sr(host: Host, nfs_iso_device_config: dict[str, Any]) -> Generator[SR, None, None]:
     """ A NFS ISO SR. """
-    sr = host.sr_create('iso', "ISO-NFS-SR-test", nfs_iso_device_config, shared=True, verify=True)
-    yield sr
-    # teardown
-    sr.forget()
+    if nfs_iso_device_config.get("location") is not None:
+        sr = host.sr_create('iso', "ISO-NFS-SR-test", nfs_iso_device_config, shared=True, verify=True)
+        yield sr
+        # teardown
+        sr.forget()
+    else:
+        yield SR(nfs_iso_device_config["uuid"], host.pool)
 
 @pytest.fixture(scope='function')
 def exit_on_fistpoint(host: Host) -> Generator[None, None, None]:
