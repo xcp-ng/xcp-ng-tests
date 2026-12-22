@@ -4,6 +4,7 @@ import pytest
 
 import json
 import logging
+from contextlib import contextmanager
 
 from rpm_version import Evr  # type: ignore[import-untyped]
 
@@ -13,6 +14,7 @@ from lib.common import PackageManagerEnum, safe_split, wait_for
 from lib.host import Host
 from lib.network import Network
 from lib.pif import PIF
+from lib.privnet import PrivateNetwork
 from lib.tunnel import Tunnel
 from lib.vlan import VLAN
 from lib.vm import VM
@@ -105,35 +107,56 @@ def hosts_with_traffic_rules(hosts_with_xo: list[Host]) -> Generator[list[Host],
     yield hosts
 
 
+@contextmanager
+def clone_with_tcpdump(base_vm: VM) -> Generator[VM, None, None]:
+    logging.info("Preparing VM with tcpdump installed")
+    vm = base_vm.clone(name=f"{base_vm.name()} with tcpdump")
+    try:
+        vm.start()
+        vm.wait_for_vm_running_and_ssh_up()
+
+        # install tcpdump
+        pkg_mgr = vm.detect_package_manager()
+        if pkg_mgr == PackageManagerEnum.APK:
+            vm.ssh("apk add tcpdump")
+        elif pkg_mgr == PackageManagerEnum.APT_GET:
+            vm.ssh("apt-get install tcpdump")
+        elif pkg_mgr == PackageManagerEnum.YUM:
+            vm.ssh("yum install tcpdump")
+        elif pkg_mgr == PackageManagerEnum.DNF:
+            vm.ssh("dnf install tcpdump")
+        else:
+            pytest.fail("Package manager '%s' not supported" % pkg_mgr)
+
+        vm.shutdown(verify=True)
+        yield vm
+    finally:
+        vm.destroy()
+
 # a clone of imported_vm in which we've added tcpdump
 # not to be used by tests directly
 @pytest.fixture(scope='module')
 def vm_with_tcpdump_scope_module(imported_vm: VM) -> Generator[VM, None, None]:
-    logging.info("Preparing VM with tcpdump installed")
-    vm = imported_vm.clone(name=f"{imported_vm.name()} with tcpdump")
-    vm.start()
-    vm.wait_for_vm_running_and_ssh_up()
-
-    # install tcpdump
-    pkg_mgr = vm.detect_package_manager()
-    if pkg_mgr == PackageManagerEnum.APK:
-        vm.ssh("apk add tcpdump")
-    elif pkg_mgr == PackageManagerEnum.APT_GET:
-        vm.ssh("apt-get install tcpdump")
-    elif pkg_mgr == PackageManagerEnum.YUM:
-        vm.ssh("yum install tcpdump")
-    elif pkg_mgr == PackageManagerEnum.DNF:
-        vm.ssh("dnf install tcpdump")
-    else:
-        pytest.fail("Package manager '%s' not supported" % pkg_mgr)
-
-    vm.shutdown(verify=True)
-    yield vm
-    vm.destroy()
+    with clone_with_tcpdump(imported_vm) as vm:
+        yield vm
 
 @pytest.fixture(scope='function')
 def vm_with_tcpdump_scope_function(vm_with_tcpdump_scope_module: VM) -> Generator[VM, None, None]:
     vm = vm_with_tcpdump_scope_module.clone(name=f"{vm_with_tcpdump_scope_module.name()} for tests")
+    yield vm
+    vm.destroy()
+
+# same as vm_with_tcpdump_scope_module, on the second pool
+# not to be used by tests directly
+@pytest.fixture(scope='module')
+def vm_with_tcpdump_on_hostB1_scope_module(imported_vm_on_hostB1: VM) -> Generator[VM, None, None]:
+    with clone_with_tcpdump(imported_vm_on_hostB1) as vm:
+        yield vm
+
+@pytest.fixture(scope='function')
+def vm_with_tcpdump_on_hostB1(vm_with_tcpdump_on_hostB1_scope_module: VM) -> Generator[VM, None, None]:
+    base_vm = vm_with_tcpdump_on_hostB1_scope_module
+    vm = base_vm.clone(name=f"{base_vm.name()} for tests")
     yield vm
     vm.destroy()
 
@@ -346,6 +369,19 @@ def tunnel(_tunnel_created: Tunnel, ipsec_services: None) -> Generator[Tunnel, N
     with IPsec services running when tunnel_encryption is set.
     """
     yield _tunnel_created
+
+@pytest.fixture
+def xpool_privnet(hosts_with_xo: list[Host],
+                  tunnel_protocol: Literal['gre', 'vxlan'],
+                  tunnel_encryption: bool
+                  ) -> Generator[PrivateNetwork, None, None]:
+    privnet = PrivateNetwork.create(name='test-privnet',
+                                    pifs=[host.management_pif() for host in hosts_with_xo],
+                                    encapsulation=tunnel_protocol,
+                                    encrypted=tunnel_encryption
+                                    )
+    yield privnet
+    privnet.destroy()
 
 # ---- VLAN ----
 @pytest.fixture
