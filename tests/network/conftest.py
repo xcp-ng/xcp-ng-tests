@@ -118,6 +118,8 @@ def vm_with_tcpdump_scope_module(imported_vm: VM) -> Generator[VM, None, None]:
     if pkg_mgr == PackageManagerEnum.APK:
         vm.ssh("apk add tcpdump")
     elif pkg_mgr == PackageManagerEnum.APT_GET:
+        # Stop background dpkg jobs before using apt
+        vm.wait_for_dpkg_lock_release()
         vm.ssh("apt-get install tcpdump")
     elif pkg_mgr == PackageManagerEnum.YUM:
         vm.ssh("yum install tcpdump")

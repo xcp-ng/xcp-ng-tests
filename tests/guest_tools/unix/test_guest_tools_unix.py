@@ -61,6 +61,8 @@ class TestGuestToolsUnix:
             # However, the following implementation will also work for a single xe-guest-utilities RPM.
             vm.execute_script('rpm -qa | grep xe-guest-utilities | xargs rpm -e')
         elif pkg_mgr == PackageManagerEnum.APT_GET:
+            # Stop background dpkg jobs before using apt-get
+            vm.wait_for_dpkg_lock_release()
             vm.ssh('apt-get remove -y xe-guest-utilities')
         else:
             pytest.skip("Package manager '%s' not supported in this test" % pkg_mgr)

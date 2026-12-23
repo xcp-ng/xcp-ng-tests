@@ -31,6 +31,8 @@ def running_unix_vm_with_fio(storage_test_vm: VM) -> Generator[VM, None, None]:
     package_manager = vm.detect_package_manager()
     match package_manager:
         case PackageManagerEnum.APT_GET:
+            # Stop background dpkg jobs before using apt
+            vm.wait_for_dpkg_lock_release()
             vm.ssh("apt-get update && apt install -y fio")
         case PackageManagerEnum.YUM:
             vm.ssh("yum install -y fio")

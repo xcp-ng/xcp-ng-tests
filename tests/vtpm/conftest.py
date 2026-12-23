@@ -57,6 +57,8 @@ def unix_vm_with_tpm2_tools(started_unix_vm_with_vtpm: VM) -> Generator[VM, None
 
     pkg_mgr = vm.detect_package_manager()
     if pkg_mgr == PackageManagerEnum.APT_GET:
+        # Stop background dpkg jobs before using apt
+        vm.wait_for_dpkg_lock_release()
         # Old versions of apt-get doesn't support the --update option with the
         # install command so we have to first update then install
         cmd = 'apt-get update && apt-get'
