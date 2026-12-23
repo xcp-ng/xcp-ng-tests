@@ -399,6 +399,59 @@ It is automatically executed after every pull request or commit pushed to this r
 #### More
 Check `./jobs.py --help` and `./jobs.py {command name} --help`.
 
+## Extensions
+
+An extension is a directory of tests that may be absent: usually a git submodule, of an orphan branch from the same repository named `extensions/<name>`. The extensions are declared in `EXTENSIONS` of `lib/extensions.py`:
+
+### Get the extensions
+
+The submodules are not fetched by a plain clone. Clone with them, or fetch them afterwards:
+```
+git clone --recurse-submodules https://github.com/xcp-ng/xcp-ng-tests.git
+# or, in an existing clone, all of them or only one
+git submodule update --init
+git submodule update --init tests/storage/blktap
+```
+
+A new `git worktree` also starts without them: run `git submodule update --init` in it.
+
+An extension whose submodule isn't fetched is ignored: pytest doesn't collect its tests nor know its options, and
+`jobs.py` doesn't list its jobs. `./jobs.py check` skips it too, unless `--require-extensions` is given, which makes
+it fail instead.
+
+Conversely, a submodule is only used as an extension once declared in `EXTENSIONS`: pytest doesn't collect the
+tests of a submodule missing from it, or commented out in it.
+
+### Work on an extension
+
+The submodule is a git repository on its own branch: commit there, push the branch `extensions/<name>`, then
+commit in this repository the new commit of the submodule:
+```
+cd tests/storage/blktap
+git switch extensions/blktap
+git commit ...
+git push origin extensions/blktap
+cd -
+git add tests/storage/blktap
+git commit -m "storage: update the blktap extension"
+```
+
+### Create an extension
+
+The branch `extensions/skeleton`, checked out in `tests/skeleton`, is a template with an option, a job and a test.
+Its `README.md` and its `extension.py` describe what an extension may define.
+
+1. Start the branch of the extension from the skeleton, then rename its option, its job and its tests:
+   ```
+   git worktree add -b extensions/foo ../xcp-ng-tests-foo extensions/skeleton
+   ```
+2. Push it, and add it as a submodule from this same repository (the relative URL follows the remote of the clone):
+   ```
+   git push origin extensions/foo
+   git submodule add -b extensions/foo ../xcp-ng-tests.git tests/foo
+   ```
+3. Declare it in `EXTENSIONS` of `lib/extensions.py`: `"foo": "tests/foo"`.
+
 ## Development
 
 This project uses %pyright% as code checkers to ensure a high quality and coherence of the code.

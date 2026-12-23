@@ -1,0 +1,4 @@
+[submodule "tests/skeleton"]
+	path = tests/skeleton
+	url = ../xcp-ng-tests.git
+	branch = extensions/skeleton
