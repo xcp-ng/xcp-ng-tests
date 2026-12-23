@@ -22,6 +22,8 @@ from lib.xo import xo_cli, xo_plugins
 
 from typing import Generator, Literal, TypeAlias
 
+XCP9_OVS_VERSION = '3.4'
+
 @pytest.fixture(scope='package')
 def host_no_sdn_controller(host: Host) -> Generator[Host, None, None]:
     """ An XCP-ng with no SDN controller. """
@@ -245,7 +247,12 @@ def start_ipsec_services(host: Host) -> IpsecServices:
     services: IpsecServices = {}
     if not host.is_package_installed("openvswitch-ipsec"):
         services["installed-openvswitch-ipsec"] = True
-        host.yum_install(["openvswitch-ipsec"])
+        if host.check_packages_available(["openvswitch-ipsec"]):
+            host.yum_install(["openvswitch-ipsec"])
+        elif host.check_packages_available([f"openvswitch-{XCP9_OVS_VERSION}-ipsec"]):
+            host.yum_install([f"openvswitch-{XCP9_OVS_VERSION}-ipsec"])
+        else:
+            logging.error("No openvswitch-ipsec package found")
     if not host.service_started("ipsec"):
         services["service-ipsec"] = True
         host.ssh("systemctl start ipsec")
@@ -266,7 +273,12 @@ def stop_ipsec_services(host: Host, services: IpsecServices) -> None:
     if "service-ipsec" in services:
         host.ssh("systemctl stop ipsec")
     if "installed-openvswitch-ipsec" in services:
-        host.yum_remove(["openvswitch-ipsec"])
+        if host.check_packages_available(["openvswitch-ipsec"]):
+            host.yum_remove(["openvswitch-ipsec"])
+        elif host.check_packages_available([f"openvswitch-{XCP9_OVS_VERSION}-ipsec"]):
+            host.yum_remove([f"openvswitch-{XCP9_OVS_VERSION}-ipsec"])
+        else:
+            logging.error("No openvswitch-ipsec package found")
 
 def _second_host(host1: Host) -> Host:
     host2 = host1.pool.first_host_that_isnt(host1)
@@ -353,13 +365,15 @@ def ipsec_services(
     if not tunnel_encryption:
         yield
         return
-    host1 = hosts_with_xo[0]
-    host2 = _second_host(host1)
-    host1_services = start_ipsec_services(host1)
-    host2_services = start_ipsec_services(host2)
+    ipsec = []
+    for host_with_xo in hosts_with_xo:
+        pool = host_with_xo.pool
+        for host in pool.hosts:
+            services = start_ipsec_services(host)
+            ipsec.append((host, services))
     yield
-    stop_ipsec_services(host1, host1_services)
-    stop_ipsec_services(host2, host2_services)
+    for host, services in ipsec:
+        stop_ipsec_services(host, services)
 
 
 @pytest.fixture
@@ -373,7 +387,8 @@ def tunnel(_tunnel_created: Tunnel, ipsec_services: None) -> Generator[Tunnel, N
 @pytest.fixture
 def xpool_privnet(hosts_with_xo: list[Host],
                   tunnel_protocol: Literal['gre', 'vxlan'],
-                  tunnel_encryption: bool
+                  tunnel_encryption: bool,
+                  ipsec_services: None
                   ) -> Generator[PrivateNetwork, None, None]:
     privnet = PrivateNetwork.create(name='test-privnet',
                                     pifs=[host.management_pif() for host in hosts_with_xo],
