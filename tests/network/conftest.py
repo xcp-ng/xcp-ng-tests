@@ -4,20 +4,25 @@ import pytest
 
 import json
 import logging
+from contextlib import contextmanager
 
 from rpm_version import Evr  # type: ignore[import-untyped]
 
 from data import HOST_FREE_NICS
 from lib.bond import Bond
-from lib.common import PackageManagerEnum, safe_split
+from lib.common import PackageManagerEnum, safe_split, wait_for
 from lib.host import Host
 from lib.network import Network
+from lib.pif import PIF
+from lib.privnet import PrivateNetwork
 from lib.tunnel import Tunnel
 from lib.vlan import VLAN
 from lib.vm import VM
 from lib.xo import xo_cli, xo_plugins
 
-from typing import Generator, Literal
+from typing import Generator, Literal, TypeAlias
+
+XCP9_OVS_VERSION = '3.4'
 
 @pytest.fixture(scope='package')
 def host_no_sdn_controller(host: Host) -> Generator[Host, None, None]:
@@ -104,35 +109,56 @@ def hosts_with_traffic_rules(hosts_with_xo: list[Host]) -> Generator[list[Host],
     yield hosts
 
 
+@contextmanager
+def clone_with_tcpdump(base_vm: VM) -> Generator[VM, None, None]:
+    logging.info("Preparing VM with tcpdump installed")
+    vm = base_vm.clone(name=f"{base_vm.name()} with tcpdump")
+    try:
+        vm.start()
+        vm.wait_for_vm_running_and_ssh_up()
+
+        # install tcpdump
+        pkg_mgr = vm.detect_package_manager()
+        if pkg_mgr == PackageManagerEnum.APK:
+            vm.ssh("apk add tcpdump")
+        elif pkg_mgr == PackageManagerEnum.APT_GET:
+            vm.ssh("apt-get install tcpdump")
+        elif pkg_mgr == PackageManagerEnum.YUM:
+            vm.ssh("yum install tcpdump")
+        elif pkg_mgr == PackageManagerEnum.DNF:
+            vm.ssh("dnf install tcpdump")
+        else:
+            pytest.fail("Package manager '%s' not supported" % pkg_mgr)
+
+        vm.shutdown(verify=True)
+        yield vm
+    finally:
+        vm.destroy()
+
 # a clone of imported_vm in which we've added tcpdump
 # not to be used by tests directly
 @pytest.fixture(scope='module')
 def vm_with_tcpdump_scope_module(imported_vm: VM) -> Generator[VM, None, None]:
-    logging.info("Preparing VM with tcpdump installed")
-    vm = imported_vm.clone(name=f"{imported_vm.name()} with tcpdump")
-    vm.start()
-    vm.wait_for_vm_running_and_ssh_up()
-
-    # install tcpdump
-    pkg_mgr = vm.detect_package_manager()
-    if pkg_mgr == PackageManagerEnum.APK:
-        vm.ssh("apk add tcpdump")
-    elif pkg_mgr == PackageManagerEnum.APT_GET:
-        vm.ssh("apt-get install tcpdump")
-    elif pkg_mgr == PackageManagerEnum.YUM:
-        vm.ssh("yum install tcpdump")
-    elif pkg_mgr == PackageManagerEnum.DNF:
-        vm.ssh("dnf install tcpdump")
-    else:
-        pytest.fail("Package manager '%s' not supported" % pkg_mgr)
-
-    vm.shutdown(verify=True)
-    yield vm
-    vm.destroy()
+    with clone_with_tcpdump(imported_vm) as vm:
+        yield vm
 
 @pytest.fixture(scope='function')
 def vm_with_tcpdump_scope_function(vm_with_tcpdump_scope_module: VM) -> Generator[VM, None, None]:
     vm = vm_with_tcpdump_scope_module.clone(name=f"{vm_with_tcpdump_scope_module.name()} for tests")
+    yield vm
+    vm.destroy()
+
+# same as vm_with_tcpdump_scope_module, on the second pool
+# not to be used by tests directly
+@pytest.fixture(scope='module')
+def vm_with_tcpdump_on_hostB1_scope_module(imported_vm_on_hostB1: VM) -> Generator[VM, None, None]:
+    with clone_with_tcpdump(imported_vm_on_hostB1) as vm:
+        yield vm
+
+@pytest.fixture(scope='function')
+def vm_with_tcpdump_on_hostB1(vm_with_tcpdump_on_hostB1_scope_module: VM) -> Generator[VM, None, None]:
+    base_vm = vm_with_tcpdump_on_hostB1_scope_module
+    vm = base_vm.clone(name=f"{base_vm.name()} for tests")
     yield vm
     vm.destroy()
 
@@ -211,82 +237,99 @@ def tunnel_protocol(request: pytest.FixtureRequest) -> str:
 def tunnel_encryption(request: pytest.FixtureRequest) -> bool:
     return request.param
 
-@pytest.fixture
-def tunnel(
-    hosts_with_xo: list[Host],
-    tunnel_protocol: str, tunnel_encryption: bool,
-) -> Generator[Tunnel, None, None]:
-    host = hosts_with_xo[0]
 
+# TODO When python > 3.12 is adopted switch to: type T = dict[str, Literal[True]]
+IpsecServices: TypeAlias = dict[str, Literal[True]]
+
+def start_ipsec_services(host: Host) -> IpsecServices:
+    logging.info(f"Starting ipsec services on {host.name()}")
     # check system requirements
-    prepare: dict[str, Literal[True]] = {}
+    services: IpsecServices = {}
     if not host.is_package_installed("openvswitch-ipsec"):
-        prepare["installed-openvswitch-ipsec"] = True
-        host.yum_install(["openvswitch-ipsec"])
+        services["installed-openvswitch-ipsec"] = True
+        if host.check_packages_available(["openvswitch-ipsec"]):
+            # xcp8
+            host.yum_install(["openvswitch-ipsec"])
+        elif host.check_packages_available([f"openvswitch{XCP9_OVS_VERSION}-ipsec"]):
+            # xcp9
+            host.yum_install([f"openvswitch{XCP9_OVS_VERSION}-ipsec"])
+        else:
+            logging.error("No openvswitch-ipsec package found")
     if not host.service_started("ipsec"):
-        prepare["service-ipsec"] = True
+        services["service-ipsec"] = True
         host.ssh("systemctl start ipsec")
     if not host.service_started("openvswitch-ipsec"):
-        prepare["service-openvswitch-ipsec"] = True
+        services["service-openvswitch-ipsec"] = True
         host.ssh("systemctl start openvswitch-ipsec")
 
-    # create a tunnel over the management PIF
-    tunnel_device = host.management_pif().device()
+    wait_for(lambda h=host: h.service_started("openvswitch-ipsec"),
+             f"openvswitch-ipsec up on {host.name()}", timeout_secs=60)
 
-    logging.info(f"tunnel: resolve PIF on {host.hostname_or_ip} using \
-        {[(pif.network_uuid(), pif.device()) for pif in host.pifs()]}")
+    return services
 
-    # we could have several pifs on one device (due to VLANs for example)
-    pifs = [pif for pif in host.pifs(device=tunnel_device) if pif.ip_configuration_mode() != "None"]
-    if len(pifs) == 0:
-        pytest.fail(f"'tunnel' fixture requires tunnel_device={tunnel_device} to have configured IP")
-
-    # use the first usable pif
-    pif = pifs[0]
-
-    existing_tunnels = [t.uuid for t in host.tunnels()]
-    logging.info(f"tunnel: existing tunnels: {existing_tunnels}")
-
-    xo_cli('sdnController.createPrivateNetwork', {
-        'poolIds': f"json:[\"{host.pool.uuid}\"]",
-        'pifIds': f"json:[\"{pif.uuid}\"]",
-        'name': 'test-tunnel',
-        'description': 'tunnel for test',
-        'encapsulation': tunnel_protocol,
-        'encrypted': 'true' if tunnel_encryption else 'false',
-    })
-
-    # sdnController.createPrivateNetwork might have created several Tunnel (one per host)
-    # so get all created Tunnel
-    created_tunnels = list(set([t.uuid for t in host.tunnels()]) - set(existing_tunnels))
-    logging.info(f"tunnel: created tunnels: {created_tunnels}")
-
-    # yield only the first tunnel
-    yield Tunnel(host, created_tunnels[0])
-
-    # teardown created_tunnels (and associated networks)
-    network_uuids: set[str] = set()
-
-    for tunnel_uuid in created_tunnels:
-        tunnel = Tunnel(host, tunnel_uuid)
-
-        # get network linked to the tunnel
-        network_uuids.add(tunnel.access_pif().network_uuid())
-
-        # destroy the tunnel
-        tunnel.destroy()
-
-    # destroy networks associated to destroyed tunnels
-    for network_uuid in network_uuids:
-        Network(host, network_uuid).destroy()
-
+def stop_ipsec_services(host: Host, services: IpsecServices) -> None:
+    logging.info(f"Stopping ipsec services on {host.name()}")
     # remove installed dependencies
-    if "service-openvswitch-ipsec" in prepare:
+    if "service-openvswitch-ipsec" in services:
         host.ssh("systemctl stop openvswitch-ipsec")
-    if "service-ipsec" in prepare:
+    if "service-ipsec" in services:
         host.ssh("systemctl stop ipsec")
-    if "installed-openvswitch-ipsec" in prepare:
-        host.yum_remove(["openvswitch-ipsec"])
+    if "installed-openvswitch-ipsec" in services:
+        if host.check_packages_available(["openvswitch-ipsec"]):
+            host.yum_remove(["openvswitch-ipsec"])
+        elif host.check_packages_available([f"openvswitch{XCP9_OVS_VERSION}-ipsec"]):
+            host.yum_remove([f"openvswitch-{XCP9_OVS_VERSION}-ipsec"])
+        else:
+            logging.error("No openvswitch-ipsec package found")
+
+@pytest.fixture
+def ipsec_services(
+        hosts_with_xo: list[Host], tunnel_encryption: bool) -> Generator[None, None, None]:
+    """
+    Start IPsec services once the tunnel exists; stopped before the tunnel is destroyed.
+    """
+    if not tunnel_encryption:
+        yield
+        return
+    ipsec = []
+    for host_with_xo in hosts_with_xo:
+        pool = host_with_xo.pool
+        for host in pool.hosts:
+            services = start_ipsec_services(host)
+            ipsec.append((host, services))
+    yield
+    for host, services in ipsec:
+        stop_ipsec_services(host, services)
+
+@pytest.fixture
+def intrapool_privnet(hosts_with_xo: list[Host],
+                      tunnel_protocol: Literal['gre', 'vxlan'],
+                      tunnel_encryption: bool,
+                      ipsec_services: None
+                      ) -> Generator[PrivateNetwork, None, None]:
+    host = hosts_with_xo[0]
+    privnet = PrivateNetwork.create(name='test-privnet',
+                                    pifs=[host.management_pif()],
+                                    encapsulation=tunnel_protocol,
+                                    encrypted=tunnel_encryption
+                                    )
+    yield privnet
+    privnet.destroy()
+
+
+@pytest.fixture
+def xpool_privnet(hosts_with_xo: list[Host],
+                  tunnel_protocol: Literal['gre', 'vxlan'],
+                  tunnel_encryption: bool,
+                  ipsec_services: None
+                  ) -> Generator[PrivateNetwork, None, None]:
+    privnet = PrivateNetwork.create(name='test-privnet',
+                                    pifs=[host.management_pif() for host in hosts_with_xo],
+                                    encapsulation=tunnel_protocol,
+                                    encrypted=tunnel_encryption
+                                    )
+    yield privnet
+    privnet.destroy()
 
 # ---- VLAN ----
 @pytest.fixture

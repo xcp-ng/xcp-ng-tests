@@ -154,6 +154,11 @@ def xo_plugins(id: str | None = None) -> list[XoPlugin]:
 
     return list(plugins)
 
+def xo_plugin_unload(id: str) -> None:
+    xo_cli("plugin.unload", {"id": id})
+
+def xo_plugin_load(id: str) -> None:
+    xo_cli("plugin.load", {"id": id})
 
 def xo_object_exists(uuid: str) -> bool:
     """
