@@ -238,7 +238,7 @@ def tunnel_encryption(request: pytest.FixtureRequest) -> bool:
     return request.param
 
 
-# TODO python > 3.12: type T = dict[str, Literal[True]]
+# TODO When python > 3.12 is adopted switch to: type T = dict[str, Literal[True]]
 IpsecServices: TypeAlias = dict[str, Literal[True]]
 
 def start_ipsec_services(host: Host) -> IpsecServices:
@@ -248,9 +248,11 @@ def start_ipsec_services(host: Host) -> IpsecServices:
     if not host.is_package_installed("openvswitch-ipsec"):
         services["installed-openvswitch-ipsec"] = True
         if host.check_packages_available(["openvswitch-ipsec"]):
+            # xcp8
             host.yum_install(["openvswitch-ipsec"])
-        elif host.check_packages_available([f"openvswitch-{XCP9_OVS_VERSION}-ipsec"]):
-            host.yum_install([f"openvswitch-{XCP9_OVS_VERSION}-ipsec"])
+        elif host.check_packages_available([f"openvswitch{XCP9_OVS_VERSION}-ipsec"]):
+            # xcp9
+            host.yum_install([f"openvswitch{XCP9_OVS_VERSION}-ipsec"])
         else:
             logging.error("No openvswitch-ipsec package found")
     if not host.service_started("ipsec"):
@@ -275,90 +277,14 @@ def stop_ipsec_services(host: Host, services: IpsecServices) -> None:
     if "installed-openvswitch-ipsec" in services:
         if host.check_packages_available(["openvswitch-ipsec"]):
             host.yum_remove(["openvswitch-ipsec"])
-        elif host.check_packages_available([f"openvswitch-{XCP9_OVS_VERSION}-ipsec"]):
+        elif host.check_packages_available([f"openvswitch{XCP9_OVS_VERSION}-ipsec"]):
             host.yum_remove([f"openvswitch-{XCP9_OVS_VERSION}-ipsec"])
         else:
             logging.error("No openvswitch-ipsec package found")
 
-def _second_host(host1: Host) -> Host:
-    host2 = host1.pool.first_host_that_isnt(host1)
-    assert host2 is not None, "A second host in the pool is required for tunneling"
-    return host2
-
-
-def _usable_pif(host: Host, device: str) -> PIF:
-    # we could have several pifs on one device (due to VLANs for example)
-    pifs = [pif for pif in host.pifs(device=device) if pif.ip_configuration_mode() != "None"]
-    if len(pifs) == 0:
-        pytest.fail(f"'tunnel' fixture requires tunnel_device={device} to have configured IP")
-    # use the first usable pif
-    return pifs[0]
-
-
-@pytest.fixture
-def _tunnel_created(
-    hosts_with_xo: list[Host], tunnel_protocol: str, tunnel_encryption: bool
-) -> Generator[Tunnel, None, None]:
-    """
-    Create tunnels between two hosts of the same pool with xo-cli.
-    IPsec services are NOT started here: see `ipsec_services`.
-    """
-    host1 = hosts_with_xo[0]
-    host2 = _second_host(host1)
-
-    # create a tunnel over the management PIF
-    tunnel_device = host1.management_pif().device()
-
-    logging.info(f"tunnel: resolve PIF on {host1.hostname_or_ip} using "
-                 f"{[(pif.network_uuid(), pif.device()) for pif in host1.pifs()]}")
-
-    host1_pif = _usable_pif(host1, tunnel_device)
-    host2_pif = _usable_pif(host2, tunnel_device)
-
-    existing_tunnels = [t.uuid for t in host1.tunnels()]
-    logging.info(f"tunnel: existing tunnels: {existing_tunnels}")
-
-    logging.info(f"Create tunnel for PIFs: {host1_pif.uuid} {host2_pif.uuid}")
-    xo_cli('sdnController.createPrivateNetwork', {
-        'poolIds': f"json:[\"{host1.pool.uuid}\"]",
-        'pifIds': f"json:[\"{host1_pif.uuid}\", \"{host2_pif.uuid}\"]",
-        'name': 'test-tunnel',
-        'description': 'tunnel for test',
-        'encapsulation': tunnel_protocol,
-        'encrypted': 'true' if tunnel_encryption else 'false',
-    })
-
-    # sdnController.createPrivateNetwork might have created several Tunnel (one per host)
-    # so get all created Tunnel
-    created_tunnels = list(set([t.uuid for t in host1.tunnels()]) - set(existing_tunnels))
-    logging.info(f"tunnel: created tunnels: {created_tunnels}")
-    if not created_tunnels:
-        pytest.fail("sdnController.createPrivateNetwork did not create any tunnel")
-
-    # yield only the first tunnel
-    yield Tunnel(host1, created_tunnels[0])
-
-    # teardown created_tunnels (and associated networks)
-    network_uuids: set[str] = set()
-
-    for tunnel_uuid in created_tunnels:
-        tunnel = Tunnel(host1, tunnel_uuid)
-
-        # get network linked to the tunnel
-        network_uuids.add(tunnel.access_pif().network_uuid())
-
-        # destroy the tunnel
-        tunnel.destroy()
-
-    # destroy networks associated to destroyed tunnels
-    for network_uuid in network_uuids:
-        Network(host1, network_uuid).destroy()
-
-
 @pytest.fixture
 def ipsec_services(
-    hosts_with_xo: list[Host], tunnel_encryption: bool, _tunnel_created: Tunnel
-) -> Generator[None, None, None]:
+        hosts_with_xo: list[Host], tunnel_encryption: bool) -> Generator[None, None, None]:
     """
     Start IPsec services once the tunnel exists; stopped before the tunnel is destroyed.
     """
@@ -375,14 +301,21 @@ def ipsec_services(
     for host, services in ipsec:
         stop_ipsec_services(host, services)
 
-
 @pytest.fixture
-def tunnel(_tunnel_created: Tunnel, ipsec_services: None) -> Generator[Tunnel, None, None]:
-    """
-    Establish tunnels between two hosts of the same pool,
-    with IPsec services running when tunnel_encryption is set.
-    """
-    yield _tunnel_created
+def intrapool_privnet(hosts_with_xo: list[Host],
+                      tunnel_protocol: Literal['gre', 'vxlan'],
+                      tunnel_encryption: bool,
+                      ipsec_services: None
+                      ) -> Generator[PrivateNetwork, None, None]:
+    host = hosts_with_xo[0]
+    privnet = PrivateNetwork.create(name='test-privnet',
+                                    pifs=[host.management_pif()],
+                                    encapsulation=tunnel_protocol,
+                                    encrypted=tunnel_encryption
+                                    )
+    yield privnet
+    privnet.destroy()
+
 
 @pytest.fixture
 def xpool_privnet(hosts_with_xo: list[Host],
