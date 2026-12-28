@@ -311,9 +311,14 @@ def pytest_runtest_makereport(
 
 # BEGIN deferred xfail: xfail tests from checks done in session fixtures
 
+# Out-of-tree kernel modules (test-ring0, extra *-module packages...) are
+# not available yet for dom0 kernels from this version
+KERNEL_MODULES_UNAVAILABLE_VERSION = "4.19.325"
+
 # Session fixtures which check the host, and when the check fails, call
 # set_deferred_xfail_reason() so that the tests depending on them are xfailed
 DEFERRED_XFAIL_FIXTURES = (
+    'xfail_kernel_modules_on_unsupported_kernel',
     'xfail_zfs_if_kmod_not_installable',
 )
 # fixture name -> xfail reason
@@ -523,6 +528,24 @@ def xfail_on_xcpng_8_3(host: Host, request: pytest.FixtureRequest) -> None:
     """ Test that is relevant but expected to fail in current state of XCP-ng 8.3. """
     if host.xcp_version >= version.parse("8.3"):
         request.node.add_marker(pytest.mark.xfail)
+
+@pytest.fixture(scope='session')
+def xfail_kernel_modules_on_unsupported_kernel(host: Host, pytestconfig: pytest.Config) -> None:
+    """
+    Out-of-tree kernel modules (test-ring0, extra *-module packages...)
+    are not available yet for dom0 kernels >= 4.19.325.
+
+    Request this fixture before installing or loading such modules: every test
+    depending on it, directly or through other fixtures, then gets an xfail marker
+    (see the pytest_runtest_setup hook above), so that XPASS is still reported.
+    """
+    kernel_version = host.kernel_version()
+    if kernel_version >= version.parse(KERNEL_MODULES_UNAVAILABLE_VERSION):
+        set_deferred_xfail_reason(
+            pytestconfig, 'xfail_kernel_modules_on_unsupported_kernel',
+            f"Out-of-tree kernel modules are not available for kernel {kernel_version} "
+            f"(>= {KERNEL_MODULES_UNAVAILABLE_VERSION})"
+        )
 
 @pytest.fixture(scope='session')
 def xfail_zfs_if_kmod_not_installable(host: Host, pytestconfig: pytest.Config) -> None:

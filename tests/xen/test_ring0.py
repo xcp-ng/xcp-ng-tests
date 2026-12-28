@@ -48,10 +48,15 @@ def do_execute_xst(host: Host, modname: str, interrupt_shield: InterruptShield, 
 
 @pytest.mark.reboot  # host_with_ring0_tests
 @pytest.mark.usefixtures("host_with_ring0_tests")
-class TestRing0Tests:
+class TestRing0UserspaceTests:
+    # Userspace test of the in-tree privcmd driver: no out-of-tree module needed
     def test_privcmd_restrict(self, host: Host) -> None:
         host.ssh("/usr/bin/privcmd-restrict_test")
 
+
+@pytest.mark.reboot  # host_with_ring0_tests
+@pytest.mark.usefixtures("xfail_kernel_modules_on_unsupported_kernel", "host_with_ring0_tests")
+class TestRing0Tests:
     def test_xst_alloc_balloon(self, host: Host, interrupt_shield: InterruptShield) -> None:
         do_execute_xst(host, "alloc_balloon", interrupt_shield)
 

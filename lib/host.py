@@ -344,6 +344,15 @@ class Host:
             inventory[key] = raw_value.strip('\'')
         return inventory
 
+    def kernel_version(self) -> version.Version:
+        """
+        Version of the running dom0 kernel, without its release part.
+
+        For example, `4.19.19` for `uname -r` returning `4.19.19-8.0.44.1.xcpng8.3`.
+        Not cached: the running kernel may change when the host reboots.
+        """
+        return version.parse(self.ssh('uname -r').split('-')[0])
+
     def _get_bios_vendor(self) -> str:
         """Get Bios Vendor information for Host.
 
