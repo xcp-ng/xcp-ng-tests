@@ -59,6 +59,7 @@ class TestVIFLimit:
             vm.ssh(f'echo "{config}" >> /etc/network/interfaces')
 
             logging.info('Install iperf3 on VM and host')
+            vm.wait_for_dpkg_lock_release()
             vm.ssh('apt update')
             vm.ssh('apt install iperf3 --assume-yes')
             host.yum_install(['iperf3'])
