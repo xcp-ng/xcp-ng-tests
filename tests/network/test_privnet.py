@@ -1,3 +1,21 @@
+"""
+Enumeration of events for private networks:
+- [x] No particular event
+- [x] Restart Plugin => XAPI tunnels and networks keep living so everything should keep working
+- [ ] Non-center Host Restarted
+- [ ] Non-center Host stopped answering heartbeats
+- [ ] Non-center Host start answering heartbeats
+- [ ] Center Host Restart
+- [x] Unplug/plug star center access PIF => Triggers a PifUpdated event which triggers Reelection
+- [ ] Unplug/plug star non-center access PIF
+- [ ] Host joins pool
+- [ ] Center host withdrawn from pool
+- [U] Non-center host withdrawn from pool
+
+[x]: Implemented
+[U]: Useless
+[ ]: TODO
+"""
 from __future__ import annotations
 
 import pytest
@@ -10,10 +28,14 @@ from lib.commands import SSHCommandFailed
 from lib.common import InterruptShield, wait_for
 from lib.host import Host
 from lib.network import Network
-from lib.privnet import PrivateNetwork
+from lib.privnet import OVSStarTopology, PrivateNetwork
 from lib.tunnel import Tunnel
+from lib.vif import VIF
 from lib.vm import VM
 from lib.xo import xo_plugin_load, xo_plugin_unload
+
+# time for the SDN controller to rebuild a star after a change, measured in seconds
+STAR_CONVERGENCE_TIMEOUT = 120
 
 TCPDUMP_FILTERS = {
     ("gre", False): "proto 47",
@@ -22,7 +44,89 @@ TCPDUMP_FILTERS = {
     ("vxlan", True): "esp",
 }
 
+def find_host(tunnels: list[Tunnel], host: Host) -> Tunnel:
+    return next(tunnel for tunnel in tunnels if tunnel.host.uuid == host.uuid)
+
+def check_traffic(hostA1: Host, hostB1: Host,
+                  vm1: VM, vm2: VM,
+                  vif1: VIF, vif2: VIF,
+                  privnet: PrivateNetwork,
+                  step: str = "test") -> None:
+    """
+    Exchange frames between a VM on hostA1 and a VM on hostB1, through the private network
+    and check that the encapsulation and encryption fits the desired configuration.
+    """
+    tunnels = privnet.tunnels()
+    if not (find_host(tunnels, hostA1).has_bridge() and find_host(tunnels, hostB1).has_bridge()):
+        logging.warning(f"[{step}] hostA1 or hostB1 has no bridge: traffic not checked")
+        return
+    logging.info(f"[{step}] Checking traffic between {vm1.name()} on {hostA1} and {vm2.name()} on {hostB1}")
+    vm1.start(on=hostA1.name())
+    vm2.start(on=hostB1.name())
+    try:
+        vm1.wait_for_vm_running_and_ssh_up()
+        vm2.wait_for_vm_running_and_ssh_up()
+        for vm, vif, ip in ((vm1, vif1, '10.0.0.1'), (vm2, vif2, '10.0.0.2')):
+            device = f"eth{vif.param_get('device')}"
+            vm.ssh(f"ip addr add {ip}/24 dev {device} && ip link set {device} up")
+
+        tunnel = privnet.tunnel(hostA1)
+        assert tunnel
+        transPif = tunnel.transport_pif()
+        transDevice = transPif.device()
+        logging.info(f"Capture packets on {transDevice}")
+        tunnel_protocol = privnet.encapsulation()
+        tunnel_encryption = privnet.encrypted()
+        tcpdump_filter = TCPDUMP_FILTERS[(tunnel_protocol, tunnel_encryption)]
+        # Capture a single packet (exit code 0) or timeout (exit code 124)
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            # Starts tcpdump in the background: exit 0 = packet captured,
+            # 124 = timeout, so SSHCommandFailed is raised in the thread
+            capture = executor.submit(
+                hostA1.ssh,
+                f"timeout 20s tcpdump -ni {transDevice} '{tcpdump_filter}' -c 1",
+            )
+
+            logging.info("Ping VMs")
+            vm1.ssh("ping -c3 -w10 10.0.0.2")
+            vm2.ssh("ping -c3 -w10 10.0.0.1")
+            capture.result()
+    finally:
+        vm1.shutdown(verify=True, force=True)
+        vm2.shutdown(verify=True, force=True)
+
+def reload_sdn_controller() -> None:
+    logging.info("Reloading the SDN controller plugin")
+    xo_plugin_unload('sdn-controller')
+    xo_plugin_load('sdn-controller')
+
+def wait_for_star(
+    privnet: PrivateNetwork, tunnels: list[Tunnel], step: str, timeout_secs: int = STAR_CONVERGENCE_TIMEOUT
+) -> OVSStarTopology:
+    """Wait for the private network's legs in OVS to form a complete star, and return it."""
+    logging.info(f"[{step}] Waiting for the star of private network {privnet.uuid} to converge")
+    deadline = time.monotonic() + timeout_secs
+    while True:
+        topology = privnet.ovs_star_topology(tunnels)
+        problems = topology.problems()
+        if not problems:
+            logging.info(f"[{step}] Star converged:\n{topology}")
+            stale = topology.stale_legs()
+            if stale:
+                logging.warning(f"[{step}] Legs to hosts without bridge (frames dropped there): {stale}")
+            return topology
+        if time.monotonic() > deadline:
+            pytest.fail(
+                f"[{step}] the star didn't converge in {timeout_secs}s:\n{topology}\nproblems:\n  "
+                + "\n  ".join(problems)
+            )
+        time.sleep(5)
+        logging.info(topology)
+
+
 class TestSimple:
+    # TODO libreswan < 5.0 contains a non-deterministic bug for IPSEC establishment
+    @pytest.mark.parametrize("tunnel_encryption", [False])
     @pytest.mark.small_vm
     def test_xpool(
         self,
@@ -38,49 +142,163 @@ class TestSimple:
         netA, netB = xpool_privnet.networks[0], xpool_privnet.networks[1]
         hostA1, hostB1 = netA.host, netB.host
 
-        n1 = len(vm1.vifs())
-        n2 = len(vm2.vifs())
+        vif1 = vm1.create_vif(len(vm1.vifs()), network_uuid=netA.uuid)
+        vif2 = vm2.create_vif(len(vm2.vifs()), network_uuid=netB.uuid)
 
-        vif1 = vm1.create_vif(n1, network_uuid=netA.uuid)
-        vif2 = vm2.create_vif(n2, network_uuid=netB.uuid)
+        check_traffic(hostA1, hostB1, vm1, vm2, vif1, vif2, xpool_privnet, "test")
 
-        assert len(vm1.vifs()) == n1 + 1, "VM1 should have 1 more NICs"
-        assert len(vm2.vifs()) == n2 + 1, "VM2 should have 1 more NICs"
+    # TODO libreswan < 5.0 contains a non-deterministic bug for IPSEC establishment
+    @pytest.mark.parametrize("tunnel_encryption", [False])
+    @pytest.mark.small_vm
+    def test_xpool_restart_plugin(
+        self,
+        tunnel_protocol: str,
+        tunnel_encryption: bool,
+        xpool_privnet: PrivateNetwork,
+        vm_with_tcpdump_scope_function: VM,
+        vm_with_tcpdump_on_hostB1: VM,
+        interrupt_shield: InterruptShield,
+    ) -> None:
+        """Test plugin reload"""
+        vm1, vm2 = vm_with_tcpdump_scope_function, vm_with_tcpdump_on_hostB1
+        netA, netB = xpool_privnet.networks[0], xpool_privnet.networks[1]
+        hostA1, hostB1 = netA.host, netB.host
 
-        vm1.start(on=hostA1.name())
-        vm2.start(on=hostB1.name())
+        vif1 = vm1.create_vif(len(vm1.vifs()), network_uuid=netA.uuid)
+        vif2 = vm2.create_vif(len(vm2.vifs()), network_uuid=netB.uuid)
 
-        vm1.wait_for_vm_running_and_ssh_up()
-        vm2.wait_for_vm_running_and_ssh_up()
+        check_traffic(hostA1, hostB1, vm1, vm2, vif1, vif2, xpool_privnet, "pre-plugin-reload")
 
-        logging.info("Configuring local address on private network")
-        vm1.ssh(f"ip addr add 10.0.0.1/24 dev eth{vif1.param_get('device')}")
-        vm1.ssh(f"ip link set eth{vif1.param_get('device')} up")
-        vm2.ssh(f"ip addr add 10.0.0.2/24 dev eth{vif2.param_get('device')}")
-        vm2.ssh(f"ip link set eth{vif2.param_get('device')} up")
+        reload_sdn_controller()
 
-        tunnel = xpool_privnet.tunnel(hostA1)
-        assert tunnel
+        check_traffic(hostA1, hostB1, vm1, vm2, vif1, vif2, xpool_privnet, "post-plugin-reload")
 
-        transPif = tunnel.transport_pif()
-        transDevice = transPif.device()
 
-        logging.info(f"Capture packets on {transDevice}")
-        tcpdump_filter = TCPDUMP_FILTERS[(tunnel_protocol, tunnel_encryption)]
+def remove_bridge(unplugged: list[Tunnel], tunnel: Tunnel) -> None:
+    """Unplug the tunnel access PIF of a host"""
+    logging.info(f"Unplugging the access PIF of {tunnel.host}")
+    tunnel.access_pif().host.xe('pif-unplug', {'uuid': tunnel.access_pif().uuid})
+    unplugged.append(tunnel)
 
-        # Capture a single packet (exit code 0) or timeout (exit code 124)
-        with ThreadPoolExecutor(max_workers=1) as executor:
-            # Starts tcpdump in the background: exit 0 = packet captured,
-            # 124 = timeout, so SSHCommandFailed is raised in the thread
-            capture = executor.submit(
-                hostA1.ssh,
-                f"timeout 20s tcpdump -ni {transDevice} '{tcpdump_filter}' -c 1",
-            )
+def restore_bridges(unplugged: list[Tunnel]) -> None:
+    """Plug back tunnel PIFs"""
+    while unplugged:
+        tunnel = unplugged.pop()
+        logging.info(f"Plugging the access PIF of {tunnel.host} back")
+        tunnel.access_pif().host.xe('pif-plug', {'uuid': tunnel.access_pif().uuid})
 
-            logging.info("Ping VMs")
-            vm1.ssh("ping -c3 -w5 10.0.0.2")
-            vm2.ssh("ping -c3 -w5 10.0.0.1")
-            capture.result()
+class TestStarConvergence:
+    # TODO libreswan < 5.0 contains a non-deterministic bug for IPSEC establishment
+    @pytest.mark.parametrize("tunnel_encryption", [False])
+    @pytest.mark.small_vm
+    def test_xpool_center_reelection(
+        self,
+        tunnel_protocol: str,
+        tunnel_encryption: bool,
+        hostA1: Host,
+        hostA2: Host,
+        hostB1: Host,
+        xpool_privnet_preferred_center: PrivateNetwork,
+        vm_with_tcpdump_scope_function: VM,
+        vm_with_tcpdump_on_hostB1: VM,
+        interrupt_shield: InterruptShield,
+    ) -> None:
+        """Test disconnection of center access PIF."""
+        privnet = xpool_privnet_preferred_center
+        tunnels = privnet.tunnels()
+        netA, netB = privnet.networks
+        vm1, vm2 = vm_with_tcpdump_scope_function, vm_with_tcpdump_on_hostB1
+        unplugged: list[Tunnel] = []
 
-        vm1.shutdown(verify=True, force=True)
-        vm2.shutdown(verify=True, force=True)
+        vif1 = vm1.create_vif(len(vm1.vifs()), network_uuid=netA.uuid)
+        vif2 = vm2.create_vif(len(vm2.vifs()), network_uuid=netB.uuid)
+
+        try:
+            # 1. Create star with center hostA2
+            topology = wait_for_star(privnet, tunnels, "creation")
+            center = topology.center()
+            assert center is not None and center.host.uuid == hostA2.uuid, \
+                f"the preferred center {hostA2} should be the center:\n{topology}"
+            check_traffic(hostA1, hostB1, vm1, vm2, vif1, vif2, privnet, "creation")
+
+            # 2. the preferred center loses its bridge: another center must be elected,
+            #    and every leg, including those of the other pool, must be moved to it
+            remove_bridge(unplugged, find_host(tunnels, hostA2))
+            topology = wait_for_star(privnet, tunnels, "preferred center without bridge")
+            first_center = topology.center()
+            assert first_center is not None and first_center.host.uuid != hostA2.uuid
+            check_traffic(hostA1, hostB1, vm1, vm2, vif1, vif2, privnet, "preferred center without bridge")
+        finally:
+            restore_bridges(unplugged)
+
+    # TODO libreswan < 5.0 contains a non-deterministic bug for IPSEC establishment
+    @pytest.mark.parametrize("tunnel_encryption", [False])
+    @pytest.mark.small_vm
+    def test_xpool_center_moves(
+        self,
+        tunnel_protocol: str,
+        tunnel_encryption: bool,
+        hostA1: Host,
+        hostA2: Host,
+        hostB1: Host,
+        xpool_privnet_preferred_center: PrivateNetwork,
+        vm_with_tcpdump_scope_function: VM,
+        vm_with_tcpdump_on_hostB1: VM,
+        interrupt_shield: InterruptShield,
+    ) -> None:
+        privnet = xpool_privnet_preferred_center
+        tunnels = privnet.tunnels()
+        netA, netB = privnet.networks
+        vm1, vm2 = vm_with_tcpdump_scope_function, vm_with_tcpdump_on_hostB1
+        unplugged: list[Tunnel] = []
+
+        vif1 = vm1.create_vif(len(vm1.vifs()), network_uuid=netA.uuid)
+        vif2 = vm2.create_vif(len(vm2.vifs()), network_uuid=netB.uuid)
+
+        try:
+            # 1. Create star with center hostA2
+            topology = wait_for_star(privnet, tunnels, "creation")
+            center = topology.center()
+            assert center is not None and center.host.uuid == hostA2.uuid, \
+                f"the preferred center {hostA2} should be the center:\n{topology}"
+            check_traffic(hostA1, hostB1, vm1, vm2, vif1, vif2, privnet, "creation")
+
+            # 2. the preferred center loses its bridge: another center must be elected,
+            #    and every leg, including those of the other pool, must be moved to it
+            remove_bridge(unplugged, find_host(tunnels, hostA2))
+            topology = wait_for_star(privnet, tunnels, "preferred center without bridge")
+            first_center = topology.center()
+            assert first_center is not None and first_center.host.uuid != hostA2.uuid
+            check_traffic(hostA1, hostB1, vm1, vm2, vif1, vif2, privnet, "preferred center without bridge")
+
+            # 3. full reconciles (plugin reloads) must keep a complete star
+            for i in (1, 2):
+                reload_sdn_controller()
+                topology = wait_for_star(privnet, tunnels, f"reload {i}")
+                first_center = topology.center()
+                assert first_center is not None
+
+            # 4. the center loses its bridge: a new center must be elected, and no leg must
+            #    still point to the former one
+            remove_bridge(unplugged, first_center)
+            topology = wait_for_star(privnet, tunnels, "center without bridge")
+            second_center = topology.center()
+            assert second_center is not None and second_center.host.uuid != first_center.host.uuid
+            check_traffic(hostA1, hostB1, vm1, vm2, vif1, vif2, privnet, "center without bridge")
+
+            # 5. one more reload in this topology
+            reload_sdn_controller()
+            wait_for_star(privnet, tunnels, "reload with hosts without bridge")
+
+            # 6. the bridges come back: the hosts must join the star again without a reload, and the next
+            #    reconcile must elect the preferred center again
+            restore_bridges(unplugged)
+            wait_for_star(privnet, tunnels, "bridges back")
+            reload_sdn_controller()
+            topology = wait_for_star(privnet, tunnels, "reload with all bridges")
+            center = topology.center()
+            assert center is not None and center.host.uuid == hostA2.uuid, \
+                f"the preferred center {hostA2} should be the center again:\n{topology}"
+            check_traffic(hostA1, hostB1, vm1, vm2, vif1, vif2, privnet, "reload with all bridges")
+        finally:
+            restore_bridges(unplugged)

@@ -307,8 +307,9 @@ def intrapool_privnet(hosts_with_xo: list[Host],
                       tunnel_encryption: bool,
                       ipsec_services: None
                       ) -> Generator[PrivateNetwork, None, None]:
+    """A private network contained in a single pool"""
     host = hosts_with_xo[0]
-    privnet = PrivateNetwork.create(name='test-privnet',
+    privnet = PrivateNetwork.create(name='test-privnet-intra',
                                     pifs=[host.management_pif()],
                                     encapsulation=tunnel_protocol,
                                     encrypted=tunnel_encryption
@@ -323,10 +324,27 @@ def xpool_privnet(hosts_with_xo: list[Host],
                   tunnel_encryption: bool,
                   ipsec_services: None
                   ) -> Generator[PrivateNetwork, None, None]:
-    privnet = PrivateNetwork.create(name='test-privnet',
+    """A cross-pool private network"""
+    privnet = PrivateNetwork.create(name='test-privnet-xpool',
                                     pifs=[host.management_pif() for host in hosts_with_xo],
                                     encapsulation=tunnel_protocol,
                                     encrypted=tunnel_encryption
+                                    )
+    yield privnet
+    privnet.destroy()
+
+@pytest.fixture
+def xpool_privnet_preferred_center(hosts_with_xo: list[Host],
+                                   hostA2: Host,
+                                   tunnel_protocol: Literal['gre', 'vxlan'],
+                                   tunnel_encryption: bool,
+                                   ipsec_services: None
+                                   ) -> Generator[PrivateNetwork, None, None]:
+    """A cross-pool private network whose preferred center is hostA2"""
+    privnet = PrivateNetwork.create(name='test-privnet-center',
+                                    pifs=[host.management_pif() for host in hosts_with_xo],
+                                    encapsulation=tunnel_protocol,
+                                    preferred_center=hostA2,
                                     )
     yield privnet
     privnet.destroy()
