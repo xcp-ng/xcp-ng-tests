@@ -38,7 +38,8 @@ def host_without_zfs(host: Host) -> Generator[Host, None, None]:
 # image_format in the fixture arguments.
 # ref https://docs.pytest.org/en/7.1.x/how-to/fixtures.html#use-fixtures-in-classes-and-modules-with-usefixtures
 @pytest.fixture(scope='package')
-def host_with_zfs(host_without_zfs: Host,
+def host_with_zfs(xfail_zfs_if_kmod_not_installable: None,
+                  host_without_zfs: Host,
                   host_with_saved_yum_state: Host,
                   image_format: ImageFormat
                   ) -> Generator[Host, None, None]:

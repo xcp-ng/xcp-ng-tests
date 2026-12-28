@@ -309,6 +309,63 @@ def pytest_runtest_makereport(
 
 # END make test results visible from fixtures
 
+# BEGIN deferred xfail: xfail tests from checks done in session fixtures
+
+# Session fixtures which check the host, and when the check fails, call
+# set_deferred_xfail_reason() so that the tests depending on them are xfailed
+DEFERRED_XFAIL_FIXTURES = (
+    'xfail_zfs_if_kmod_not_installable',
+)
+# fixture name -> xfail reason
+DEFERRED_XFAIL_REASONS_KEY = pytest.StashKey[dict[str, str]]()
+
+def set_deferred_xfail_reason(config: pytest.Config, fixture_name: str, reason: str) -> None:
+    assert fixture_name in DEFERRED_XFAIL_FIXTURES, f"{fixture_name} missing from DEFERRED_XFAIL_FIXTURES"
+    config.stash.setdefault(DEFERRED_XFAIL_REASONS_KEY, {})[fixture_name] = reason
+
+def _deferred_xfail_reason(item: pytest.Item, fixturenames: Sequence[str]) -> str | None:
+    reasons = item.config.stash.get(DEFERRED_XFAIL_REASONS_KEY, {})
+    found = [reasons[name] for name in DEFERRED_XFAIL_FIXTURES if name in fixturenames and name in reasons]
+    return '; '.join(found) or None
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_setup(item: pytest.Item) -> Generator[None, None, None]:
+    """
+    Add an xfail marker to tests depending on fixtures from DEFERRED_XFAIL_FIXTURES.
+
+    pytest evaluates xfail markers before setting up fixtures, but the host can
+    only be checked from a fixture (hosts may even be nested VMs created by one).
+    Once the check is done, the marker is added before the setup of each test,
+    so setup failures (package install, modprobe...) are reported as xfail too.
+    The test running while the check is done is handled after its setup.
+    """
+    fixturenames: Sequence[str] = getattr(item, 'fixturenames', ())
+    if not any(name in fixturenames for name in DEFERRED_XFAIL_FIXTURES):
+        return (yield)
+
+    reason = _deferred_xfail_reason(item, fixturenames)
+    if reason is not None:
+        item.add_marker(pytest.mark.xfail(reason=reason))
+        return (yield)
+
+    # The check is done during the setup of this very test, too late for
+    # pytest to take an xfail marker into account if the setup fails.
+    try:
+        yield
+    except Exception as e:
+        reason = _deferred_xfail_reason(item, fixturenames)
+        if reason is None:
+            raise
+        pytest.xfail(f"{reason}: setup failed with {type(e).__name__}: {e}")
+
+    reason = _deferred_xfail_reason(item, fixturenames)
+    if reason is not None:
+        # The xfail markers are evaluated again before the call phase
+        item.add_marker(pytest.mark.xfail(reason=reason))
+    return None
+
+# END deferred xfail
+
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int | pytest.ExitCode) -> None:
     if exitstatus == pytest.ExitCode.NO_TESTS_COLLECTED \
             and session.config.getoption("--no-fail-if-no-tests"):
@@ -466,6 +523,22 @@ def xfail_on_xcpng_8_3(host: Host, request: pytest.FixtureRequest) -> None:
     """ Test that is relevant but expected to fail in current state of XCP-ng 8.3. """
     if host.xcp_version >= version.parse("8.3"):
         request.node.add_marker(pytest.mark.xfail)
+
+@pytest.fixture(scope='session')
+def xfail_zfs_if_kmod_not_installable(host: Host, pytestconfig: pytest.Config) -> None:
+    """
+    ZFS kernel modules may not be available for the running dom0 kernel.
+
+    Request this fixture before installing or loading the zfs modules: when the
+    kmod-zfs package cannot be installed, every test depending on this fixture,
+    directly or through other fixtures, gets an xfail marker (see the
+    pytest_runtest_setup hook above), so that XPASS is still reported.
+    """
+    if not host.can_install_packages(['kmod-zfs']):
+        set_deferred_xfail_reason(
+            pytestconfig, 'xfail_zfs_if_kmod_not_installable',
+            f"kmod-zfs cannot be installed for kernel {host.ssh('uname -r')}"
+        )
 
 @pytest.fixture(scope='session')
 def host_no_ipv6(host: Host) -> None:

@@ -14,7 +14,9 @@ def host_without_zfs(host: Host) -> Generator[None, None, None]:
     yield
 
 @pytest.fixture(scope='package')
-def host_with_zfs(host_without_zfs: Host, host_with_saved_yum_state: Host) -> Generator[Host, None, None]:
+def host_with_zfs(xfail_zfs_if_kmod_not_installable: None,
+                  host_without_zfs: Host,
+                  host_with_saved_yum_state: Host) -> Generator[Host, None, None]:
     host = host_with_saved_yum_state
     host.yum_install(['zfs'])
     host.ssh('modprobe zfs')

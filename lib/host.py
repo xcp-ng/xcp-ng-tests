@@ -784,6 +784,27 @@ s.close()
         """ Check if a given package list is available in the YUM repositories. """
         return len(self.ssh(f'repoquery {" ".join(packages)}').splitlines()) == len(packages)
 
+    def can_install_packages(self, packages: list[str]) -> bool:
+        """
+        Check if the given packages and their dependencies can be installed.
+
+        Dependencies are resolved and packages are downloaded to a temporary
+        directory, but nothing is installed.
+        """
+        logging.info(f"[{self}] Check that packages can be installed: {' '.join(packages)}")
+        opts = '--setopt=skip_missing_names_on_install=False' if self.package_manager == 'yum' else ''
+        tmp_dir = self.ssh('mktemp -d')
+        try:
+            res = self.ssh_with_result(
+                f'{self.package_manager} install {opts} -y --downloadonly --downloaddir={tmp_dir} '
+                f'{" ".join(packages)}'
+            )
+        finally:
+            self.ssh(f'rm -rf {tmp_dir}')
+        if res.returncode != 0:
+            logging.info(f"[{self}] Packages cannot be installed: {res.stdout}")
+        return res.returncode == 0
+
     def get_available_package_versions(self, package: str) -> list[str]:
         return self.ssh(f'repoquery --show-duplicates {package}').splitlines()
 
