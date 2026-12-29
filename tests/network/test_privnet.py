@@ -5,10 +5,10 @@ Enumeration of events for private networks:
 - [x] Non-center Host Restarted
 - [N] Non-center Host start/stop answering heartbeats => Complex to test because host are seen dead
         by XAPI after a timeout of 10 minutes !
-- [ ] Center Host Restart
+- [x] Center Host Restart
 - [x] Unplug/plug star center access PIF => Triggers a PifUpdated event which triggers Reelection
 - [ ] Unplug/plug star non-center access PIF
-- [ ] Host joins pool
+- [x] Host joins pool
 - [ ] Center host withdrawn from pool
 - [ ] Non-center host withdrawn from pool => On all the other leaves,
             the tunnels pointing to the host removed must be destroyed
@@ -26,7 +26,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from lib.commands import SSHCommandFailed
-from lib.common import InterruptShield, is_uuid, safe_split, wait_for
+from lib.common import InterruptShield, is_uuid, safe_split, strtobool, wait_for
 from lib.host import Host
 from lib.network import Network
 from lib.privnet import OVSStarTopology, PrivateNetwork
@@ -382,6 +382,11 @@ class TestHostJoinsPool:
                 vm2.shutdown(verify=True, force=True)
 
 
+def host_is_live(master: Host, host: Host) -> bool:
+    """Whether the master of the pool considers the host as live (it receives its heartbeats)"""
+    return strtobool(master.xe('host-param-get', {'uuid': host.uuid, 'param-name': 'host-metrics-live'}))
+
+
 class TestHostRestart:
 
     # TODO libreswan < 5.0 contains a non-deterministic bug for IPSEC establishment
@@ -448,3 +453,77 @@ class TestHostRestart:
             vm1.destroy(verify=True)
             if not vm2.is_halted():
                 vm2.shutdown(verify=True, force=True)
+
+    # TODO libreswan < 5.0 contains a non-deterministic bug for IPSEC establishment
+    @pytest.mark.parametrize("tunnel_encryption", [False])
+    @pytest.mark.xfail(reason="Will be fixed by https://github.com/vatesfr/xen-orchestra/pull/11121", strict=True)
+    @pytest.mark.reboot  # hostA2 is rebooted
+    @pytest.mark.small_vm
+    def test_center_host_restarted(
+        self,
+        tunnel_protocol: str,
+        tunnel_encryption: bool,
+        hostA1: Host,
+        hostA2: Host,
+        hostB1: Host,
+        xpool_privnet_center_hostA2: PrivateNetwork,
+        vm_with_tcpdump_scope_function: VM,
+        vm_with_tcpdump_on_hostB1: VM,
+        interrupt_shield: InterruptShield,
+    ) -> None:
+        """
+        Restart hostA2, the center of the star.
+
+        When XAPI stops on a host which shuts down or reboots, it sends a last heartbeat telling the master it is
+        shutting down, so the master marks it as not live at once. The SDN controller must then elect another
+        center, so that the other hosts keep their traffic during the reboot. Once hostA2 is up again, the SDN
+        controller must plug its access PIF back (XAPI doesn't at boot) and wire it to the star again. The next
+        full reconcile (plugin reload) must elect hostA2, the preferred center, again.
+        """
+        privnet = xpool_privnet_center_hostA2
+        tunnels = privnet.tunnels()
+        other_tunnels = [tunnel for tunnel in tunnels if tunnel.host.uuid != hostA2.uuid]
+        netA, netB = privnet.networks
+        vm1, vm2 = vm_with_tcpdump_scope_function, vm_with_tcpdump_on_hostB1
+
+        topology = wait_for_star(privnet, tunnels, "creation")
+        center = topology.center()
+        assert center is not None and center.host.uuid == hostA2.uuid, \
+            f"the preferred center {hostA2} should be the center:\n{topology}"
+
+        vif1 = vm1.create_vif(len(vm1.vifs()), network_uuid=netA.uuid)
+        vif2 = vm2.create_vif(len(vm2.vifs()), network_uuid=netB.uuid)
+        try:
+            start_vms(hostA1, hostB1, vm1, vm2, vif1, vif2)
+            check_traffic(hostA1, hostB1, vm1, vm2, privnet, "before the reboot")
+
+            # Restart center hostA2
+            hostA2.reboot()
+            hostA2.wait_for_host_down()
+            wait_for(lambda: not host_is_live(hostA1, hostA2), f"Wait for {hostA1} to mark {hostA2} as not live")
+
+            # Elect new center
+            topology = wait_for_star(privnet, other_tunnels, "center down")
+            new_center = topology.center()
+            assert new_center is not None and new_center.host.uuid != hostA2.uuid, \
+                f"another center should be elected while {hostA2} is down:\n{topology}"
+            check_traffic(hostA1, hostB1, vm1, vm2, privnet, "center down")
+
+            # hostA2 is up again
+            hostA2.wait_for_host_up()
+            hostA2.wait_for_ssh_reachable()
+            hostA2.wait_for_xapi_enabled()
+            if tunnel_encryption:
+                # the ipsec_services fixture starts these services, but doesn't enable them at boot
+                hostA2.ssh("systemctl start ipsec openvswitch-ipsec")
+
+            wait_for(lambda: find_host(tunnels, hostA2).has_bridge(),
+                     f"Wait for the SDN controller to plug the access PIF of {hostA2} back after its reboot",
+                     timeout_secs=STAR_CONVERGENCE_TIMEOUT)
+            wait_for_star(privnet, tunnels, "after the reboot")
+
+            check_traffic(hostA1, hostB1, vm1, vm2, privnet, "after reboot")
+        finally:
+            for vm in (vm1, vm2):
+                if not vm.is_halted():
+                    vm.shutdown(verify=True, force=True)

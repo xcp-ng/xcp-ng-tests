@@ -20,7 +20,17 @@ Definition - Converged star:
 A star is converged when
 - the center, has a leg to each of the hosts,
 - Each host has exactly one leg to the center.
-TODO: when is a star not converged
+
+Definition - Unconverged star:
+A star is unconverged when:
+- which legs do not all point to the same node (i.e. the center),
+- it misses some legs to some hosts
+
+Definition - Full reconcile:
+A full reconcile is the operation which rebuilds the full star topology.
+It happens after a plugin reset.
+After a full reconcile privateNetworks which were configured with a preferred center
+will recreate the existing networks put the preferred host as the new center.
 """
 
 from __future__ import annotations
