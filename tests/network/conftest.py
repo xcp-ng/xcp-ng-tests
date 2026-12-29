@@ -368,7 +368,7 @@ def xpool_privnet_center_hostA1(hosts_with_xo: list[Host],
     privnet.destroy()
 
 def migrate_running_vms(source: Host, target: Host) -> None:
-    """Live-migrate the VMs running on the source host, e.g. the Xen Orchestra VM, to the target host"""
+    """Live-migrate the VMs of the host."""
     vms = safe_split(source.xe('vm-list', {
         'params': 'uuid',
         'power-state': 'running',
@@ -395,6 +395,21 @@ def hostA2_out_of_poolA(hostA1: Host, hostA2: Host) -> Generator[Host, None, Non
     logging.info(f"> Eject {hostA2} from pool {hostA1}")
     pool.eject_host(hostA2)
     yield hostA2
+    if hostA2.uuid not in pool.hosts_uuids():
+        logging.info(f"< Join {hostA2} back to pool {hostA1}")
+        hostA2.join_pool(pool)
+
+
+@pytest.fixture
+def hostA2_back_in_poolA(hostA1: Host, hostA2: Host) -> Generator[Host, None, None]:
+    """
+    For tests which eject hostA2 from pool A themselves: join it back at the end if it isn't in pool A anymore.
+
+    Request it before the private network fixture, so that hostA2 joins pool A again after the private network is
+    destroyed.
+    """
+    yield hostA2
+    pool = hostA1.pool
     if hostA2.uuid not in pool.hosts_uuids():
         logging.info(f"< Join {hostA2} back to pool {hostA1}")
         hostA2.join_pool(pool)

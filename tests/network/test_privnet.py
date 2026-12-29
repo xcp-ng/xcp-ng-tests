@@ -9,9 +9,8 @@ Enumeration of events for private networks:
 - [x] Unplug/plug star center access PIF => Triggers a PifUpdated event which triggers Reelection
 - [ ] Unplug/plug star non-center access PIF
 - [x] Host joins pool
-- [ ] Center host withdrawn from pool
-- [ ] Non-center host withdrawn from pool => On all the other leaves,
-            the tunnels pointing to the host removed must be destroyed
+- [ ] Center host withdrawn from pool => A new center is elected, all legs are updated to point to it
+- [x] Non-center host withdrawn from pool => On the center, check that the leg to the removed host was cleaned up
 
 [x]: Implemented
 [N]: should Not be implemented
@@ -34,6 +33,8 @@ from lib.tunnel import Tunnel
 from lib.vif import VIF
 from lib.vm import VM
 from lib.xo import xo_plugin_load, xo_plugin_unload
+
+from .conftest import migrate_running_vms
 
 # time for the SDN controller to rebuild a star after a change, measured in seconds
 STAR_CONVERGENCE_TIMEOUT = 120
@@ -380,6 +381,81 @@ class TestHostJoinsPool:
             vm1.destroy(verify=True)
             if not vm2.is_halted():
                 vm2.shutdown(verify=True, force=True)
+
+
+def hosts_with_legs_to(topology: OVSStarTopology, ip: str) -> list[str]:
+    """Return the names of the hosts which have a leg to this IP."""
+    return [leg.tunnel.host.name() for leg in topology.hosts if ip in leg.remote_ips]
+
+
+class TestHostEject:
+
+    # TODO libreswan < 5.0 contains a non-deterministic bug for IPSEC establishment
+    @pytest.mark.parametrize("tunnel_encryption", [False])
+    @pytest.mark.xfail(reason="Will be fixed by https://github.com/vatesfr/xen-orchestra/pull/10903", strict=True)
+    @pytest.mark.reboot  # ejecting hostA2 reboots it
+    @pytest.mark.small_vm
+    def test_non_center_host_withdrawn(
+        self,
+        tunnel_protocol: str,
+        tunnel_encryption: bool,
+        hostA1: Host,
+        hostA2_back_in_poolA: Host,
+        hostB1: Host,
+        xpool_privnet_center_hostA1: PrivateNetwork,
+        vm_with_tcpdump_scope_function: VM,
+        vm_with_tcpdump_on_hostB1: VM,
+        interrupt_shield: InterruptShield,
+    ) -> None:
+        """
+        Eject hostA2, which isn't the center of the star, from pool A.
+
+        XAPI destroys the tunnel of hostA2, but not the legs that the SDN controller created toward it on the other
+        hosts: the center's leg to hostA2. The SDN controller must remove it, without changing the center, so that
+        frames aren't sent anymore to the address of a host which isn't part of the private network.
+        """
+        hostA2 = hostA2_back_in_poolA
+        privnet = xpool_privnet_center_hostA1
+        tunnels = privnet.tunnels()
+        other_tunnels = [tunnel for tunnel in tunnels if tunnel.host.uuid != hostA2.uuid]
+        netA, netB = privnet.networks
+        vm1, vm2 = vm_with_tcpdump_scope_function, vm_with_tcpdump_on_hostB1
+
+        topology = wait_for_star(privnet, tunnels, "creation")
+        center = topology.center()
+        assert center is not None and center.host.uuid == hostA1.uuid, \
+            f"the preferred center {hostA1} should be the center:\n{topology}"
+        removed_ip = find_host(tunnels, hostA2).transport_ip()
+        assert removed_ip is not None
+        assert hosts_with_legs_to(topology, removed_ip), f"the center should have a leg to {hostA2}:\n{topology}"
+
+        vif1 = vm1.create_vif(len(vm1.vifs()), network_uuid=netA.uuid)
+        vif2 = vm2.create_vif(len(vm2.vifs()), network_uuid=netB.uuid)
+        try:
+            start_vms(hostA1, hostB1, vm1, vm2, vif1, vif2)
+            check_traffic(hostA1, hostB1, vm1, vm2, privnet, "before the ejection")
+
+            # Eject non-center hostA2
+            migrate_running_vms(hostA2, hostA1)
+            logging.info(f"Eject {hostA2} from pool {hostA1}")
+            hostA1.pool.eject_host(hostA2)
+
+            # The remaining hosts keep their star and their center
+            topology = wait_for_star(privnet, other_tunnels, "after the ejection")
+            center = topology.center()
+            assert center is not None and center.host.uuid == hostA1.uuid, \
+                f"the center shouldn't change when a non-center host is withdrawn:\n{topology}"
+
+            # No host keeps a leg to the address of hostA2
+            wait_for(lambda: not hosts_with_legs_to(privnet.ovs_star_topology(other_tunnels), removed_ip),
+                     f"Wait for the SDN controller to remove the legs to {hostA2} ({removed_ip})",
+                     timeout_secs=STAR_CONVERGENCE_TIMEOUT)
+
+            check_traffic(hostA1, hostB1, vm1, vm2, privnet, "after the ejection")
+        finally:
+            for vm in (vm1, vm2):
+                if not vm.is_halted():
+                    vm.shutdown(verify=True, force=True)
 
 
 def host_is_live(master: Host, host: Host) -> bool:
