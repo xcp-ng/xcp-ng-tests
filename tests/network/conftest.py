@@ -344,10 +344,57 @@ def xpool_privnet_preferred_center(hosts_with_xo: list[Host],
     privnet = PrivateNetwork.create(name='test-privnet-center',
                                     pifs=[host.management_pif() for host in hosts_with_xo],
                                     encapsulation=tunnel_protocol,
+                                    encrypted=tunnel_encryption,
                                     preferred_center=hostA2,
                                     )
     yield privnet
     privnet.destroy()
+
+@pytest.fixture
+def hostA2_out_of_poolA(hostA1: Host, hostA2: Host) -> Generator[Host, None, None]:
+    """
+    - Make hostA1 the master of the pool
+    - Migrate running VMS on hostA2 to hostA1
+    - Eject hostA2 from pool A
+    - Join hostA2 back at the end
+    """
+    pool = hostA1.pool
+
+    vms = safe_split(hostA2.xe('vm-list', {
+        'params': 'uuid',
+        'power-state': 'running',
+        'resident-on': hostA2.uuid,
+        'is-control-domain': False,
+    }, minimal=True))
+    for uuid in vms:
+        vm = VM(uuid, hostA2)
+        logging.info(f"Migrate VM {uuid} to {hostA1.uuid}")
+        vm.migrate(hostA1)
+
+    logging.info(f"> Eject {hostA2} from pool {hostA1}")
+    pool.eject_host(hostA2)
+    yield hostA2
+    if hostA2.uuid not in pool.hosts_uuids():
+        logging.info(f"< Join {hostA2} back to pool {hostA1}")
+        hostA2.join_pool(pool)
+
+
+@pytest.fixture
+def xpool_privnet_without_hostA2(hosts_with_xo: list[Host],
+                                 hostA2_out_of_poolA: Host,
+                                 tunnel_protocol: Literal['gre', 'vxlan'],
+                                 tunnel_encryption: bool,
+                                 ipsec_services: None
+                                 ) -> Generator[PrivateNetwork, None, None]:
+    """A cross-pool VXLAN private network, created while hostA2 isn't part of pool A."""
+    privnet = PrivateNetwork.create(name='test-privnet-join',
+                                    pifs=[host.management_pif() for host in hosts_with_xo],
+                                    encapsulation=tunnel_protocol,
+                                    encrypted=tunnel_encryption,
+                                    )
+    yield privnet
+    privnet.destroy()
+
 
 # ---- VLAN ----
 @pytest.fixture

@@ -10,7 +10,8 @@ Enumeration of events for private networks:
 - [ ] Unplug/plug star non-center access PIF
 - [ ] Host joins pool
 - [ ] Center host withdrawn from pool
-- [U] Non-center host withdrawn from pool
+- [ ] Non-center host withdrawn from pool => On all the other leaves,
+            the tunnels pointing to the host removed must be destroyed
 
 [x]: Implemented
 [U]: Useless
@@ -25,7 +26,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from lib.commands import SSHCommandFailed
-from lib.common import InterruptShield, wait_for
+from lib.common import InterruptShield, is_uuid, safe_split, wait_for
 from lib.host import Host
 from lib.network import Network
 from lib.privnet import OVSStarTopology, PrivateNetwork
@@ -302,3 +303,60 @@ class TestStarConvergence:
             check_traffic(hostA1, hostB1, vm1, vm2, vif1, vif2, privnet, "reload with all bridges")
         finally:
             restore_bridges(unplugged)
+
+
+class TestHostJoinsPool:
+    """A host which joins a pool after the private network was created must join the private network too."""
+
+    # TODO libreswan < 5.0 contains a non-deterministic bug for IPSEC establishment
+    @pytest.mark.parametrize("tunnel_encryption", [False])
+    @pytest.mark.reboot  # ejecting hostA1 reboots it
+    @pytest.mark.small_vm
+    def test_xpool_host_joins_pool(
+        self,
+        tunnel_protocol: str,
+        tunnel_encryption: bool,
+        hostA1: Host,
+        hostB1: Host,
+        vm_ref: str,
+        xpool_privnet_without_hostA2: PrivateNetwork,
+        hostA2_out_of_poolA: Host,
+        vm_with_tcpdump_on_hostB1: VM,
+    ) -> None:
+        privnet = xpool_privnet_without_hostA2
+        netA, netB = privnet.networks
+        pool = hostA1.pool
+        if is_uuid(vm_ref):
+            pytest.fail("this test can't use a VM UUID: the VM must be importable on the joined host")
+
+        # 1. hostA1 joins pool A, after the private network was created
+        logging.info(f"Join {hostA2_out_of_poolA} to pool {hostA1}")
+        hostA2_out_of_poolA.join_pool(pool)
+        joined_host = pool.get_host_by_uuid(hostA2_out_of_poolA.uuid)
+
+        # 2. the SDN controller must create the tunnel of the private network on the joined host
+        def joined_host_access_pifs() -> list[str]:
+            return safe_split(hostA1.xe('pif-list', {
+                'network-uuid': netA.uuid,
+                'host-uuid': joined_host.uuid,
+            }, minimal=True))
+
+        wait_for(lambda: len(joined_host_access_pifs()) == 1,
+                 f"Wait for the SDN controller to create the tunnel of {joined_host} on private network {privnet.uuid}",
+                 timeout_secs=120)
+
+        # 3. a VM on the joined host and a VM on hostB1 must reach each other through the private network
+        wait_for(lambda: len(joined_host.local_vm_srs()) > 0, f"Wait for a local SR on {joined_host}")
+        local_sr = joined_host.local_vm_srs()[0]
+        vm1 = joined_host.import_vm(vm_ref, local_sr.uuid)
+        vm2 = vm_with_tcpdump_on_hostB1
+
+        try:
+            vif1 = vm1.create_vif(len(vm1.vifs()), network_uuid=netA.uuid)
+            vif2 = vm2.create_vif(len(vm2.vifs()), network_uuid=netB.uuid)
+
+            check_traffic(joined_host, hostB1, vm1, vm2, vif1, vif2, privnet, "test")
+        finally:
+            vm1.destroy(verify=True)
+            if not vm2.is_halted():
+                vm2.shutdown(verify=True, force=True)
