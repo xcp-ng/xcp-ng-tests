@@ -351,6 +351,36 @@ def xpool_privnet_center_hostA2(hosts_with_xo: list[Host],
     privnet.destroy()
 
 @pytest.fixture
+def xpool_privnet_center_hostA1(hosts_with_xo: list[Host],
+                                hostA1: Host,
+                                tunnel_protocol: Literal['gre', 'vxlan'],
+                                tunnel_encryption: bool,
+                                ipsec_services: None
+                                ) -> Generator[PrivateNetwork, None, None]:
+    """A cross-pool private network whose preferred center is hostA1: hostA2 is a non-center host"""
+    privnet = PrivateNetwork.create(name='test-privnet-center-hostA1',
+                                    pifs=[host.management_pif() for host in hosts_with_xo],
+                                    encapsulation=tunnel_protocol,
+                                    encrypted=tunnel_encryption,
+                                    preferred_center=hostA1,
+                                    )
+    yield privnet
+    privnet.destroy()
+
+def migrate_running_vms(source: Host, target: Host) -> None:
+    """Live-migrate the VMs running on the source host, e.g. the Xen Orchestra VM, to the target host"""
+    vms = safe_split(source.xe('vm-list', {
+        'params': 'uuid',
+        'power-state': 'running',
+        'resident-on': source.uuid,
+        'is-control-domain': False,
+    }, minimal=True))
+    for uuid in vms:
+        vm = VM(uuid, source)
+        logging.info(f"Migrate VM {uuid} to {target.uuid}")
+        vm.migrate(target)
+
+@pytest.fixture
 def hostA2_out_of_poolA(hostA1: Host, hostA2: Host) -> Generator[Host, None, None]:
     """
     - Make hostA1 the master of the pool
@@ -360,16 +390,7 @@ def hostA2_out_of_poolA(hostA1: Host, hostA2: Host) -> Generator[Host, None, Non
     """
     pool = hostA1.pool
 
-    vms = safe_split(hostA2.xe('vm-list', {
-        'params': 'uuid',
-        'power-state': 'running',
-        'resident-on': hostA2.uuid,
-        'is-control-domain': False,
-    }, minimal=True))
-    for uuid in vms:
-        vm = VM(uuid, hostA2)
-        logging.info(f"Migrate VM {uuid} to {hostA1.uuid}")
-        vm.migrate(hostA1)
+    migrate_running_vms(hostA2, hostA1)
 
     logging.info(f"> Eject {hostA2} from pool {hostA1}")
     pool.eject_host(hostA2)

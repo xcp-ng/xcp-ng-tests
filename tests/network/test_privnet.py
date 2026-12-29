@@ -2,9 +2,9 @@
 Enumeration of events for private networks:
 - [x] No particular event
 - [x] Restart Plugin => XAPI tunnels and networks keep living so everything should keep working
-- [ ] Non-center Host Restarted
-- [ ] Non-center Host stopped answering heartbeats
-- [ ] Non-center Host start answering heartbeats
+- [x] Non-center Host Restarted
+- [N] Non-center Host start/stop answering heartbeats => Complex to test because host are seen dead
+        by XAPI after a timeout of 10 minutes !
 - [ ] Center Host Restart
 - [x] Unplug/plug star center access PIF => Triggers a PifUpdated event which triggers Reelection
 - [ ] Unplug/plug star non-center access PIF
@@ -14,7 +14,7 @@ Enumeration of events for private networks:
             the tunnels pointing to the host removed must be destroyed
 
 [x]: Implemented
-[U]: Useless
+[N]: should Not be implemented
 [ ]: TODO
 """
 from __future__ import annotations
@@ -198,6 +198,7 @@ def restore_bridges(unplugged: list[Tunnel]) -> None:
         tunnel.access_pif().host.xe('pif-plug', {'uuid': tunnel.access_pif().uuid})
 
 class TestStarConvergence:
+
     # TODO libreswan < 5.0 contains a non-deterministic bug for IPSEC establishment
     @pytest.mark.parametrize("tunnel_encryption", [False])
     @pytest.mark.small_vm
@@ -246,6 +247,7 @@ class TestStarConvergence:
 
     # TODO libreswan < 5.0 contains a non-deterministic bug for IPSEC establishment
     @pytest.mark.parametrize("tunnel_encryption", [False])
+    @pytest.mark.xfail(reason="Will be fixed by https://github.com/vatesfr/xen-orchestra/pull/11121", strict=True)
     @pytest.mark.small_vm
     def test_xpool_center_moves(
         self,
@@ -325,6 +327,7 @@ class TestHostJoinsPool:
 
     # TODO libreswan < 5.0 contains a non-deterministic bug for IPSEC establishment
     @pytest.mark.parametrize("tunnel_encryption", [False])
+    @pytest.mark.xfail(reason="Will be fixed by https://github.com/vatesfr/xen-orchestra/pull/10903", strict=True)
     @pytest.mark.reboot  # ejecting hostA1 reboots it
     @pytest.mark.small_vm
     def test_xpool_host_joins_pool(
@@ -373,6 +376,74 @@ class TestHostJoinsPool:
             start_vms(joined_host, hostB1, vm1, vm2, vif1, vif2)
 
             check_traffic(joined_host, hostB1, vm1, vm2, privnet, "test")
+        finally:
+            vm1.destroy(verify=True)
+            if not vm2.is_halted():
+                vm2.shutdown(verify=True, force=True)
+
+
+class TestHostRestart:
+
+    # TODO libreswan < 5.0 contains a non-deterministic bug for IPSEC establishment
+    @pytest.mark.parametrize("tunnel_encryption", [False])
+    @pytest.mark.xfail(reason="Will be fixed by https://github.com/vatesfr/xen-orchestra/pull/11121", strict=True)
+    @pytest.mark.reboot  # hostA2 is rebooted
+    @pytest.mark.small_vm
+    def test_non_center_host_restarted(
+        self,
+        tunnel_protocol: str,
+        tunnel_encryption: bool,
+        hostA1: Host,
+        hostA2: Host,
+        hostB1: Host,
+        xpool_privnet_center_hostA1: PrivateNetwork,
+        vm_with_tcpdump_scope_function: VM,
+        vm_with_tcpdump_on_hostB1: VM,
+        interrupt_shield: InterruptShield,
+    ) -> None:
+        """
+        Restart hostA2, which isn't the center of the star, restarts.
+
+        At boot, XAPI doesn't plug the access PIF of a tunnel: it only brings up physical PIFs, bonds and PIFs with
+        an IP. So after the reboot, hostA2 has no bridge for the private network until something plugs the access
+        PIF: a VM with a VIF on the network starting there, or the SDN controller. The SDN controller must do it
+        and wire hostA2 to the center again, before any VM starts.
+        """
+        privnet = xpool_privnet_center_hostA1
+        tunnels = privnet.tunnels()
+        netA, netB = privnet.networks
+        vm1, vm2 = vm_with_tcpdump_scope_function, vm_with_tcpdump_on_hostB1
+
+        topology = wait_for_star(privnet, tunnels, "creation")
+        center = topology.center()
+        assert center is not None and center.host.uuid == hostA1.uuid
+
+        try:
+            vif1 = vm1.create_vif(len(vm1.vifs()), network_uuid=netA.uuid)
+            vif2 = vm2.create_vif(len(vm2.vifs()), network_uuid=netB.uuid)
+            start_vms(hostA2, hostB1, vm1, vm2, vif1, vif2)
+            check_traffic(hostA2, hostB1, vm1, vm2, privnet, "before the reboot")
+
+            # hostA2 restarts, with no VM running on it
+            if not vm1.is_halted():
+                vm1.shutdown(verify=True, force=True)
+            hostA2.reboot(verify=True)
+
+            if tunnel_encryption:
+                # the ipsec_services fixture starts these services, but doesn't enable them at boot
+                hostA2.ssh("systemctl start ipsec openvswitch-ipsec")
+
+            wait_for(lambda: find_host(tunnels, hostA2).has_bridge(),
+                     f"Wait for the SDN controller to plug the access PIF of {hostA2} back after its reboot",
+                     timeout_secs=STAR_CONVERGENCE_TIMEOUT)
+
+            topology = wait_for_star(privnet, tunnels, "after the reboot")
+            center = topology.center()
+            assert center is not None and center.host.uuid == hostA1.uuid
+
+            # Start VM1 on hostA2 again and check traffic
+            vm1.start(on=hostA2.name())
+            check_traffic(hostA2, hostB1, vm1, vm2, privnet, "after the reboot")
         finally:
             vm1.destroy(verify=True)
             if not vm2.is_halted():
