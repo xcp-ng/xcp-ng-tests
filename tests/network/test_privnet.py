@@ -199,13 +199,13 @@ class TestStarConvergence:
         hostA1: Host,
         hostA2: Host,
         hostB1: Host,
-        xpool_privnet_preferred_center: PrivateNetwork,
+        xpool_privnet_center_hostA2: PrivateNetwork,
         vm_with_tcpdump_scope_function: VM,
         vm_with_tcpdump_on_hostB1: VM,
         interrupt_shield: InterruptShield,
     ) -> None:
         """Test disconnection of center access PIF."""
-        privnet = xpool_privnet_preferred_center
+        privnet = xpool_privnet_center_hostA2
         tunnels = privnet.tunnels()
         netA, netB = privnet.networks
         vm1, vm2 = vm_with_tcpdump_scope_function, vm_with_tcpdump_on_hostB1
@@ -242,12 +242,12 @@ class TestStarConvergence:
         hostA1: Host,
         hostA2: Host,
         hostB1: Host,
-        xpool_privnet_preferred_center: PrivateNetwork,
+        xpool_privnet_center_hostA2: PrivateNetwork,
         vm_with_tcpdump_scope_function: VM,
         vm_with_tcpdump_on_hostB1: VM,
         interrupt_shield: InterruptShield,
     ) -> None:
-        privnet = xpool_privnet_preferred_center
+        privnet = xpool_privnet_center_hostA2
         tunnels = privnet.tunnels()
         netA, netB = privnet.networks
         vm1, vm2 = vm_with_tcpdump_scope_function, vm_with_tcpdump_on_hostB1

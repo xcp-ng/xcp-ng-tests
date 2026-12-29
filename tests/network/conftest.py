@@ -334,12 +334,12 @@ def xpool_privnet(hosts_with_xo: list[Host],
     privnet.destroy()
 
 @pytest.fixture
-def xpool_privnet_preferred_center(hosts_with_xo: list[Host],
-                                   hostA2: Host,
-                                   tunnel_protocol: Literal['gre', 'vxlan'],
-                                   tunnel_encryption: bool,
-                                   ipsec_services: None
-                                   ) -> Generator[PrivateNetwork, None, None]:
+def xpool_privnet_center_hostA2(hosts_with_xo: list[Host],
+                                hostA2: Host,
+                                tunnel_protocol: Literal['gre', 'vxlan'],
+                                tunnel_encryption: bool,
+                                ipsec_services: None
+                                ) -> Generator[PrivateNetwork, None, None]:
     """A cross-pool private network whose preferred center is hostA2"""
     privnet = PrivateNetwork.create(name='test-privnet-center',
                                     pifs=[host.management_pif() for host in hosts_with_xo],
