@@ -48,9 +48,21 @@ TCPDUMP_FILTERS = {
 def find_host(tunnels: list[Tunnel], host: Host) -> Tunnel:
     return next(tunnel for tunnel in tunnels if tunnel.host.uuid == host.uuid)
 
+
+def start_vms(hostA1: Host, hostB1: Host,
+              vm1: VM, vm2: VM,
+              vif1: VIF, vif2: VIF) -> None:
+    vm1.start(on=hostA1.name())
+    vm2.start(on=hostB1.name())
+    vm1.wait_for_vm_running_and_ssh_up()
+    vm2.wait_for_vm_running_and_ssh_up()
+    for vm, vif, ip in ((vm1, vif1, '10.0.0.1'), (vm2, vif2, '10.0.0.2')):
+        device = f"eth{vif.param_get('device')}"
+        vm.ssh(f"ip addr add {ip}/24 dev {device} && ip link set {device} up")
+
+
 def check_traffic(hostA1: Host, hostB1: Host,
                   vm1: VM, vm2: VM,
-                  vif1: VIF, vif2: VIF,
                   privnet: PrivateNetwork,
                   step: str = "test") -> None:
     """
@@ -62,15 +74,8 @@ def check_traffic(hostA1: Host, hostB1: Host,
         logging.warning(f"[{step}] hostA1 or hostB1 has no bridge: traffic not checked")
         return
     logging.info(f"[{step}] Checking traffic between {vm1.name()} on {hostA1} and {vm2.name()} on {hostB1}")
-    vm1.start(on=hostA1.name())
-    vm2.start(on=hostB1.name())
-    try:
-        vm1.wait_for_vm_running_and_ssh_up()
-        vm2.wait_for_vm_running_and_ssh_up()
-        for vm, vif, ip in ((vm1, vif1, '10.0.0.1'), (vm2, vif2, '10.0.0.2')):
-            device = f"eth{vif.param_get('device')}"
-            vm.ssh(f"ip addr add {ip}/24 dev {device} && ip link set {device} up")
 
+    try:
         tunnel = privnet.tunnel(hostA1)
         assert tunnel
         transPif = tunnel.transport_pif()
@@ -146,7 +151,9 @@ class TestSimple:
         vif1 = vm1.create_vif(len(vm1.vifs()), network_uuid=netA.uuid)
         vif2 = vm2.create_vif(len(vm2.vifs()), network_uuid=netB.uuid)
 
-        check_traffic(hostA1, hostB1, vm1, vm2, vif1, vif2, xpool_privnet, "test")
+        start_vms(hostA1, hostB1, vm1, vm2, vif1, vif2)
+
+        check_traffic(hostA1, hostB1, vm1, vm2, xpool_privnet, "test")
 
     # TODO libreswan < 5.0 contains a non-deterministic bug for IPSEC establishment
     @pytest.mark.parametrize("tunnel_encryption", [False])
@@ -168,11 +175,13 @@ class TestSimple:
         vif1 = vm1.create_vif(len(vm1.vifs()), network_uuid=netA.uuid)
         vif2 = vm2.create_vif(len(vm2.vifs()), network_uuid=netB.uuid)
 
-        check_traffic(hostA1, hostB1, vm1, vm2, vif1, vif2, xpool_privnet, "pre-plugin-reload")
+        start_vms(hostA1, hostB1, vm1, vm2, vif1, vif2)
+
+        check_traffic(hostA1, hostB1, vm1, vm2, xpool_privnet, "pre-plugin-reload")
 
         reload_sdn_controller()
 
-        check_traffic(hostA1, hostB1, vm1, vm2, vif1, vif2, xpool_privnet, "post-plugin-reload")
+        check_traffic(hostA1, hostB1, vm1, vm2, xpool_privnet, "post-plugin-reload")
 
 
 def remove_bridge(unplugged: list[Tunnel], tunnel: Tunnel) -> None:
@@ -220,7 +229,10 @@ class TestStarConvergence:
             center = topology.center()
             assert center is not None and center.host.uuid == hostA2.uuid, \
                 f"the preferred center {hostA2} should be the center:\n{topology}"
-            check_traffic(hostA1, hostB1, vm1, vm2, vif1, vif2, privnet, "creation")
+
+            start_vms(hostA1, hostB1, vm1, vm2, vif1, vif2)
+
+            check_traffic(hostA1, hostB1, vm1, vm2, privnet, "creation")
 
             # 2. the preferred center loses its bridge: another center must be elected,
             #    and every leg, including those of the other pool, must be moved to it
@@ -228,7 +240,7 @@ class TestStarConvergence:
             topology = wait_for_star(privnet, tunnels, "preferred center without bridge")
             first_center = topology.center()
             assert first_center is not None and first_center.host.uuid != hostA2.uuid
-            check_traffic(hostA1, hostB1, vm1, vm2, vif1, vif2, privnet, "preferred center without bridge")
+            check_traffic(hostA1, hostB1, vm1, vm2, privnet, "preferred center without bridge")
         finally:
             restore_bridges(unplugged)
 
@@ -262,7 +274,10 @@ class TestStarConvergence:
             center = topology.center()
             assert center is not None and center.host.uuid == hostA2.uuid, \
                 f"the preferred center {hostA2} should be the center:\n{topology}"
-            check_traffic(hostA1, hostB1, vm1, vm2, vif1, vif2, privnet, "creation")
+
+            start_vms(hostA1, hostB1, vm1, vm2, vif1, vif2)
+
+            check_traffic(hostA1, hostB1, vm1, vm2, privnet, "creation")
 
             # 2. the preferred center loses its bridge: another center must be elected,
             #    and every leg, including those of the other pool, must be moved to it
@@ -270,7 +285,7 @@ class TestStarConvergence:
             topology = wait_for_star(privnet, tunnels, "preferred center without bridge")
             first_center = topology.center()
             assert first_center is not None and first_center.host.uuid != hostA2.uuid
-            check_traffic(hostA1, hostB1, vm1, vm2, vif1, vif2, privnet, "preferred center without bridge")
+            check_traffic(hostA1, hostB1, vm1, vm2, privnet, "preferred center without bridge")
 
             # 3. full reconciles (plugin reloads) must keep a complete star
             for i in (1, 2):
@@ -285,7 +300,7 @@ class TestStarConvergence:
             topology = wait_for_star(privnet, tunnels, "center without bridge")
             second_center = topology.center()
             assert second_center is not None and second_center.host.uuid != first_center.host.uuid
-            check_traffic(hostA1, hostB1, vm1, vm2, vif1, vif2, privnet, "center without bridge")
+            check_traffic(hostA1, hostB1, vm1, vm2, privnet, "center without bridge")
 
             # 5. one more reload in this topology
             reload_sdn_controller()
@@ -300,7 +315,7 @@ class TestStarConvergence:
             center = topology.center()
             assert center is not None and center.host.uuid == hostA2.uuid, \
                 f"the preferred center {hostA2} should be the center again:\n{topology}"
-            check_traffic(hostA1, hostB1, vm1, vm2, vif1, vif2, privnet, "reload with all bridges")
+            check_traffic(hostA1, hostB1, vm1, vm2, privnet, "reload with all bridges")
         finally:
             restore_bridges(unplugged)
 
@@ -355,7 +370,9 @@ class TestHostJoinsPool:
             vif1 = vm1.create_vif(len(vm1.vifs()), network_uuid=netA.uuid)
             vif2 = vm2.create_vif(len(vm2.vifs()), network_uuid=netB.uuid)
 
-            check_traffic(joined_host, hostB1, vm1, vm2, vif1, vif2, privnet, "test")
+            start_vms(joined_host, hostB1, vm1, vm2, vif1, vif2)
+
+            check_traffic(joined_host, hostB1, vm1, vm2, privnet, "test")
         finally:
             vm1.destroy(verify=True)
             if not vm2.is_halted():
