@@ -136,6 +136,36 @@ class TestSimple:
     # TODO libreswan < 5.0 contains a non-deterministic bug for IPSEC establishment
     @pytest.mark.parametrize("tunnel_encryption", [False])
     @pytest.mark.small_vm
+    def test_intrapool(
+        self,
+        tunnel_protocol: str,
+        tunnel_encryption: bool,
+        hostA1: Host,
+        hostA2: Host,
+        intrapool_privnet: PrivateNetwork,
+        imported_vm: VM,
+        interrupt_shield: InterruptShield,
+    ) -> None:
+        """Test intra-pool private network."""
+        netA = intrapool_privnet.networks[0]
+        with interrupt_shield() as defer:
+            vm1 = imported_vm.clone()
+            defer(lambda: vm1.destroy())
+        with interrupt_shield() as defer:
+            vm2 = imported_vm.clone()
+            defer(lambda: vm2.destroy())
+
+        vif1 = vm1.create_vif(len(vm1.vifs()), network_uuid=netA.uuid)
+        vif2 = vm2.create_vif(len(vm2.vifs()), network_uuid=netA.uuid)
+
+        start_vms(hostA1, hostA2, vm1, vm2, vif1, vif2)
+
+        check_traffic(hostA1, hostA2, vm1, vm2, intrapool_privnet, "test")
+
+    # TODO libreswan < 5.0 contains a non-deterministic bug for IPSEC establishment
+
+    @pytest.mark.parametrize("tunnel_encryption", [False])
+    @pytest.mark.small_vm
     def test_xpool(
         self,
         tunnel_protocol: str,
@@ -145,7 +175,7 @@ class TestSimple:
         cloned_vm_on_hostB1: VM,
         interrupt_shield: InterruptShield,
     ) -> None:
-        """Test cross-pool private networks"""
+        """Test cross-pool private network."""
         vm1, vm2 = cloned_vm, cloned_vm_on_hostB1
         netA, netB = xpool_privnet.networks[0], xpool_privnet.networks[1]
         hostA1, hostB1 = netA.host, netB.host
