@@ -148,17 +148,16 @@ def vm_with_tcpdump_scope_function(vm_with_tcpdump_scope_module: VM) -> Generato
     yield vm
     vm.destroy()
 
-# same as vm_with_tcpdump_scope_module, on the second pool
-# not to be used by tests directly
-@pytest.fixture(scope='module')
-def vm_with_tcpdump_on_hostB1_scope_module(imported_vm_on_hostB1: VM) -> Generator[VM, None, None]:
-    with clone_with_tcpdump(imported_vm_on_hostB1) as vm:
-        yield vm
-
 @pytest.fixture(scope='function')
-def vm_with_tcpdump_on_hostB1(vm_with_tcpdump_on_hostB1_scope_module: VM) -> Generator[VM, None, None]:
-    base_vm = vm_with_tcpdump_on_hostB1_scope_module
-    vm = base_vm.clone(name=f"{base_vm.name()} for tests")
+def cloned_vm(imported_vm: VM) -> Generator[VM, None, None]:
+    vm = imported_vm.clone(name=f"{imported_vm.name()} for tests")
+    yield vm
+    vm.destroy()
+
+# same as cloned_vm, on the second pool
+@pytest.fixture(scope='function')
+def cloned_vm_on_hostB1(imported_vm_on_hostB1: VM) -> Generator[VM, None, None]:
+    vm = imported_vm_on_hostB1.clone(name=f"{imported_vm_on_hostB1.name()} for tests")
     yield vm
     vm.destroy()
 
