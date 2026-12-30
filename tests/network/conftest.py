@@ -332,7 +332,7 @@ def xpool_privnet_center_hostA2(hosts_with_xo: list[Host],
                                 ipsec_services: None
                                 ) -> Generator[PrivateNetwork, None, None]:
     """A cross-pool private network whose preferred center is hostA2"""
-    privnet = PrivateNetwork.create(name='test-privnet-center',
+    privnet = PrivateNetwork.create(name='test-privnet-center-hostA2',
                                     pifs=[host.management_pif() for host in hosts_with_xo],
                                     encapsulation=tunnel_protocol,
                                     encrypted=tunnel_encryption,

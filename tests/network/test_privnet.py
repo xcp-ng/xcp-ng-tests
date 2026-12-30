@@ -529,14 +529,16 @@ class TestHostRestart:
         # hostA2 restarts, with no VM running on it
         if not vm1.is_halted():
             vm1.shutdown(verify=True, force=True)
-        hostA2.reboot(verify=True)
-        hostA2.wait_for_host_down()
+        hostA2.reboot()
         wait_for(lambda: not host_is_live(hostA1, hostA2), f"Wait for {hostA1} to mark {hostA2} as not live")
 
         if tunnel_encryption:
             # the ipsec_services fixture starts these services, but doesn't enable them at boot
             hostA2.ssh("systemctl start ipsec openvswitch-ipsec")
 
+        hostA2.wait_for_host_up()
+        hostA2.wait_for_ssh_reachable()
+        hostA2.wait_for_xapi_enabled()
         wait_for(lambda: find_host(tunnels, hostA2).has_bridge(),
                  f"Wait for the SDN controller to plug the access PIF of {hostA2} back after its reboot",
                  timeout_secs=STAR_CONVERGENCE_TIMEOUT)
@@ -547,6 +549,9 @@ class TestHostRestart:
 
         # Start VM1 on hostA2 again and check traffic
         vm1.start(on=hostA2.name())
+        vm1.wait_for_vm_running_and_ssh_up()
+        device = f"eth{vif1.param_get('device')}"
+        vm1.ssh(f"ip addr add 10.0.0.1/24 dev {device} && ip link set {device} up")
         check_traffic(hostA2, hostB1, vm1, vm2, privnet, "after the reboot")
 
     # TODO libreswan < 5.0 contains a non-deterministic bug for IPSEC establishment
@@ -594,11 +599,12 @@ class TestHostRestart:
 
         # Restart center hostA2
         hostA2.reboot()
-        hostA2.wait_for_host_down()
         wait_for(lambda: not host_is_live(hostA1, hostA2), f"Wait for {hostA1} to mark {hostA2} as not live")
 
         # Elect new center
         topology = wait_for_star(privnet, other_tunnels, "center down")
+        stale_legs = topology.stale_legs()
+        assert len(stale_legs) == 0, f"No stale legs should remain in {topology}"
         new_center = topology.center()
         assert new_center is not None and new_center.host.uuid != hostA2.uuid, \
             f"another center should be elected while {hostA2} is down:\n{topology}"
