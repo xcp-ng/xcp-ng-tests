@@ -60,7 +60,7 @@ class Tunnel:
         assert uuid
         return PIF(uuid, self.host)
 
-    def transport_ip(self) -> str | None:
+    def transport_ip(self) -> str:
         transport_ip = self.transport_pif().ip()
-        assert transport_ip != "", f"the transport PIF of {self.host} has no IP"
+        assert transport_ip is not None, f"the transport PIF of {self.host} has no IP"
         return transport_ip

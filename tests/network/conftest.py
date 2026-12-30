@@ -22,8 +22,6 @@ from lib.xo import xo_cli, xo_plugins
 
 from typing import Generator, Literal, TypeAlias
 
-XCP9_OVS_VERSION = '3.4'
-
 @pytest.fixture(scope='package')
 def host_no_sdn_controller(host: Host) -> Generator[Host, None, None]:
     """ An XCP-ng with no SDN controller. """
@@ -247,11 +245,7 @@ def start_ipsec_services(host: Host) -> IpsecServices:
     if not host.is_package_installed("openvswitch-ipsec"):
         services["installed-openvswitch-ipsec"] = True
         if host.check_packages_available(["openvswitch-ipsec"]):
-            # xcp8
             host.yum_install(["openvswitch-ipsec"])
-        elif host.check_packages_available([f"openvswitch{XCP9_OVS_VERSION}-ipsec"]):
-            # xcp9
-            host.yum_install([f"openvswitch{XCP9_OVS_VERSION}-ipsec"])
         else:
             logging.error("No openvswitch-ipsec package found")
     if not host.service_started("ipsec"):
@@ -276,8 +270,6 @@ def stop_ipsec_services(host: Host, services: IpsecServices) -> None:
     if "installed-openvswitch-ipsec" in services:
         if host.check_packages_available(["openvswitch-ipsec"]):
             host.yum_remove(["openvswitch-ipsec"])
-        elif host.check_packages_available([f"openvswitch{XCP9_OVS_VERSION}-ipsec"]):
-            host.yum_remove([f"openvswitch-{XCP9_OVS_VERSION}-ipsec"])
         else:
             logging.error("No openvswitch-ipsec package found")
 
