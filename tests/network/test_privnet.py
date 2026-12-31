@@ -3,14 +3,18 @@ Enumeration of events for private networks:
 - [x] No particular event
 - [x] Restart Plugin => XAPI tunnels and networks keep living so everything should keep working
 - [x] Non-center Host Restarted
-- [N] Non-center Host start/stop answering heartbeats => Complex to test because host are seen dead
-        by XAPI after a timeout of 10 minutes !
 - [x] Center Host Restart
 - [x] Unplug/plug star center access PIF => Triggers a PifUpdated event which triggers Reelection
-- [ ] Unplug/plug star non-center access PIF
+- [x] Unplug/plug star non-center access PIF
 - [x] Host joins pool
 - [ ] Center host withdrawn from pool => A new center is elected, all legs are updated to point to it
 - [x] Non-center host withdrawn from pool => On the center, check that the leg to the removed host was cleaned up
+- [ ] Non-center host is disabled (maintenance)
+- [ ] Center host is disabled (maintenance)
+- [ ] Non-center restarts xapi toolstack => VM keep running but live=False && enabled=False
+
+- [N] Non-center Host start/stop answering heartbeats => Complex to test because host are seen dead
+        by XAPI after a timeout of 10 minutes !
 
 [x]: Implemented
 [N]: should Not be implemented
@@ -280,7 +284,74 @@ class TestStarConvergence:
 
     # TODO libreswan < 5.0 contains a non-deterministic bug for IPSEC establishment
     @pytest.mark.parametrize("tunnel_encryption", [False])
-    @pytest.mark.xfail(reason="Will be fixed by https://github.com/vatesfr/xen-orchestra/pull/11121", strict=True)
+    @pytest.mark.xfail(reason="Will be fixed by XCPNG-????", strict=True)
+    @pytest.mark.small_vm
+    def test_xpool_non_center_replugged(
+        self,
+        tunnel_protocol: str,
+        tunnel_encryption: bool,
+        hostA1: Host,
+        hostA2: Host,
+        hostB1: Host,
+        xpool_privnet_center_hostA1: PrivateNetwork,
+        cloned_vm: VM,
+        cloned_vm_on_hostB1: VM,
+    ) -> None:
+        """
+        Unplug then plug the access PIF of hostA2, which isn't the center of the star.
+
+        The center must not change, and the other hosts must keep their traffic. Plugging the PIF gives hostA2 an empty
+        bridge: the SDN controller must connect it to the center again.
+        """
+        privnet = xpool_privnet_center_hostA1
+        tunnels = privnet.tunnels()
+        tunnelA2 = find_host(tunnels, hostA2)
+        netA, netB = privnet.networks
+        vm1, vm2 = cloned_vm, cloned_vm_on_hostB1
+        unplugged: list[Tunnel] = []
+
+        def check_center(topology: OVSStarTopology) -> None:
+            center = topology.center()
+            assert center is not None and center.host.uuid == hostA1.uuid, \
+                f"the preferred center {hostA1} should be the center:\n{topology}"
+            stale_legs = topology.stale_legs()
+            assert len(stale_legs) == 0, f"No stale legs should remain in {topology}"
+
+        # 1. Create star with center hostA1
+        check_center(wait_for_star(privnet, tunnels, "creation"))
+
+        vif1 = vm1.create_vif(len(vm1.vifs()), network_uuid=netA.uuid)
+        vif2 = vm2.create_vif(len(vm2.vifs()), network_uuid=netB.uuid)
+
+        try:
+            # No VM on hostA2: a VIF would prevent its PIF from being unplugged
+            start_vms(hostA1, hostB1, vm1, vm2, vif1, vif2)
+            check_traffic(hostA1, hostB1, vm1, vm2, privnet, "creation")
+
+            # 2. hostA2 loses its bridge: nothing must change for the other hosts
+            remove_bridge(unplugged, tunnelA2)
+            # xe can't get a single key of this map
+            wait_for(lambda: 'active: false' in tunnelA2.param_get('status'),
+                     f"Wait for the SDN controller to mark the tunnel of {hostA2} as inactive",
+                     timeout_secs=STAR_CONVERGENCE_TIMEOUT)
+            check_center(wait_for_star(privnet, tunnels, "non-center without bridge"))
+            check_traffic(hostA1, hostB1, vm1, vm2, privnet, "non-center without bridge")
+        finally:
+            restore_bridges(unplugged)
+
+        # 3. the bridge comes back: hostA2 must join the star again without a reload
+        check_center(wait_for_star(privnet, tunnels, "non-center bridge back"))
+        check_traffic(hostA1, hostB1, vm1, vm2, privnet, "non-center bridge back")
+
+        # 4. a VM on hostA2 must reach the other pool
+        vm1.shutdown(verify=True, force=True)
+        vm2.shutdown(verify=True, force=True)
+        start_vms(hostA2, hostB1, vm1, vm2, vif1, vif2)
+        check_traffic(hostA2, hostB1, vm1, vm2, privnet, "VM on the non-center")
+
+    # TODO libreswan < 5.0 contains a non-deterministic bug for IPSEC establishment
+    @pytest.mark.parametrize("tunnel_encryption", [False])
+    @pytest.mark.xfail(reason="Will be fixed by XCPNG-4319", strict=True)
     @pytest.mark.small_vm
     def test_xpool_center_moves(
         self,
@@ -360,7 +431,7 @@ class TestHostJoinsPool:
 
     # TODO libreswan < 5.0 contains a non-deterministic bug for IPSEC establishment
     @pytest.mark.parametrize("tunnel_encryption", [False])
-    @pytest.mark.xfail(reason="Will be fixed by https://github.com/vatesfr/xen-orchestra/pull/10903", strict=True)
+    @pytest.mark.xfail(reason="Will be fixed by XCPNG-4320", strict=True)
     @pytest.mark.reboot  # ejecting hostA1 reboots it
     @pytest.mark.small_vm
     def test_xpool_host_joins_pool(
@@ -419,7 +490,7 @@ class TestHostEject:
 
     # TODO libreswan < 5.0 contains a non-deterministic bug for IPSEC establishment
     @pytest.mark.parametrize("tunnel_encryption", [False])
-    @pytest.mark.xfail(reason="Will be fixed by https://github.com/vatesfr/xen-orchestra/pull/10903", strict=True)
+    @pytest.mark.xfail(reason="Will be fixed by XCPNG-4320", strict=True)
     @pytest.mark.reboot  # ejecting hostA2 reboots it
     @pytest.mark.small_vm
     def test_non_center_host_withdrawn(
@@ -489,7 +560,7 @@ class TestHostRestart:
 
     # TODO libreswan < 5.0 contains a non-deterministic bug for IPSEC establishment
     @pytest.mark.parametrize("tunnel_encryption", [False])
-    @pytest.mark.xfail(reason="Will be fixed by https://github.com/vatesfr/xen-orchestra/pull/11121", strict=True)
+    @pytest.mark.xfail(reason="Will be fixed by XCPNG-4319", strict=True)
     @pytest.mark.reboot  # hostA2 is rebooted
     @pytest.mark.small_vm
     def test_non_center_host_restarted(
@@ -556,7 +627,7 @@ class TestHostRestart:
 
     # TODO libreswan < 5.0 contains a non-deterministic bug for IPSEC establishment
     @pytest.mark.parametrize("tunnel_encryption", [False])
-    @pytest.mark.xfail(reason="Will be fixed by https://github.com/vatesfr/xen-orchestra/pull/11121", strict=True)
+    @pytest.mark.xfail(reason="Will be fixed by XCPNG-4319", strict=True)
     @pytest.mark.reboot  # hostA2 is rebooted
     @pytest.mark.small_vm
     def test_center_host_restarted(
