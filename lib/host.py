@@ -782,10 +782,17 @@ s.close()
 
     def check_packages_available(self, packages: list[str]) -> bool:
         """ Check if a given package list is available in the YUM repositories. """
-        return len(self.ssh(f'repoquery {" ".join(packages)}').splitlines()) == len(packages)
+        if self.package_manager == 'dnf':
+            cmd = f'dnf repoquery --available --latest-limit=1 --qf "%{{name}}" {" ".join(packages)} 2>/dev/null'
+            return len(self.ssh(cmd).splitlines()) == len(packages)
+        else:
+            return len(self.ssh(f'repoquery {" ".join(packages)}').splitlines()) == len(packages)
 
     def get_available_package_versions(self, package: str) -> list[str]:
-        return self.ssh(f'repoquery --show-duplicates {package}').splitlines()
+        if self.package_manager == 'dnf':
+            return self.ssh(f'dnf repoquery --available --latest-limit=1 --qf "%{{name}}" {package}').splitlines()
+        else:
+            return self.ssh(f'repoquery --show-duplicates {package}').splitlines()
 
     def is_package_installed(self, package: str) -> bool:
         return self.ssh_with_result(f'rpm -q {package}').returncode == 0

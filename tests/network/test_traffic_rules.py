@@ -8,8 +8,8 @@ import os
 from lib.common import InterruptShield, safe_split, wait_for, wait_for_not
 from lib.host import Host
 from lib.network import Network
+from lib.privnet import PrivateNetwork
 from lib.sr import SR
-from lib.tunnel import Tunnel
 from lib.vlan import VLAN
 from lib.vm import VM
 from lib.xo import xo_cli, xo_object_exists
@@ -814,9 +814,10 @@ class TestVLAN:
 @pytest.mark.small_vm
 class TestTunnel:
     def test_vifRule(self, hosts_with_traffic_rules: list[Host], imported_vm: VM,
-                     tunnel: Tunnel, tunnel_protocol: str, interrupt_shield: InterruptShield) -> None:
+                     intrapool_privnet: PrivateNetwork, tunnel_protocol: str,
+                     interrupt_shield: InterruptShield) -> None:
         host = hosts_with_traffic_rules[0]
-        network = Network(host, tunnel.access_pif().network_uuid())
+        network = intrapool_privnet.networks[0]
         hostBr = network.bridge()
 
         with interrupt_shield() as defer:
@@ -865,9 +866,10 @@ class TestTunnel:
         assert_clean_openflow_state(host, hostBr)
 
     def test_networkRule(self, hosts_with_traffic_rules: list[Host], imported_vm: VM,
-                         tunnel: Tunnel, tunnel_protocol: str, interrupt_shield: InterruptShield) -> None:
+                         intrapool_privnet: PrivateNetwork, tunnel_protocol: str,
+                         interrupt_shield: InterruptShield) -> None:
         host = hosts_with_traffic_rules[0]
-        network = Network(host, tunnel.access_pif().network_uuid())
+        network = intrapool_privnet.networks[0]
         with interrupt_shield() as defer:
             vm = imported_vm.clone()
             defer(lambda: vm.destroy())

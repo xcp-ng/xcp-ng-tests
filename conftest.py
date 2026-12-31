@@ -646,8 +646,9 @@ def vm_ref(request: pytest.FixtureRequest) -> str:
     else:
         return vm_image(ref)
 
-@pytest.fixture(scope="module")
-def imported_vm(host: Host, vm_ref: str) -> Generator[VM, None, None]:
+@contextmanager
+def import_vm_on_host(host: Host, vm_ref: str) -> Generator[VM, None, None]:
+    """Import (or reuse) the VM designated by vm_ref on the given host, and destroy it afterwards if needed."""
     if is_uuid(vm_ref):
         vm_orig = VM(vm_ref, host)
         name = vm_orig.name()
@@ -667,6 +668,19 @@ def imported_vm(host: Host, vm_ref: str) -> Generator[VM, None, None]:
     if CACHE_IMPORTED_VM or not is_uuid(vm_ref):
         logging.info("<< Destroy VM")
         vm.destroy(verify=True)
+
+@pytest.fixture(scope="module")
+def imported_vm(host: Host, vm_ref: str) -> Generator[VM, None, None]:
+    with import_vm_on_host(host, vm_ref) as vm:
+        yield vm
+
+@pytest.fixture(scope="module")
+def imported_vm_on_hostB1(hostB1: Host, vm_ref: str) -> Generator[VM, None, None]:
+    """ Same as imported_vm, on the master of the second pool (pool B). """
+    if is_uuid(vm_ref):
+        pytest.fail("imported_vm_on_hostB1 can't use a VM UUID: the VM must be importable on the second pool")
+    with import_vm_on_host(hostB1, vm_ref) as vm:
+        yield vm
 
 @pytest.fixture(scope="session")
 def tests_git_revision() -> Generator[str, None, None]:

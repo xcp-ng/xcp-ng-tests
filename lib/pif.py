@@ -80,6 +80,12 @@ class PIF:
         else:
             return vlan
 
+    def ip(self) -> str | None:
+        ip = self.param_get('IP')
+        if ip == "":
+            return None
+        return ip
+
     def reconfigure_ip(self, mode: str) -> None:
         self.host.xe("pif-reconfigure-ip", {
             "uuid": self.uuid,

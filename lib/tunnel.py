@@ -51,7 +51,16 @@ class Tunnel:
         assert uuid
         return PIF(uuid, self.host)
 
+    def has_bridge(self) -> bool:
+        """The access PIF is plugged: the private network's bridge exists in OVS on this host."""
+        return self.access_pif().is_currently_attached()
+
     def transport_pif(self) -> PIF:
         uuid = self.param_get("transport-PIF")
         assert uuid
         return PIF(uuid, self.host)
+
+    def transport_ip(self) -> str:
+        transport_ip = self.transport_pif().ip()
+        assert transport_ip is not None, f"the transport PIF of {self.host} has no IP"
+        return transport_ip
